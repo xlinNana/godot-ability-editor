@@ -41,8 +41,7 @@ static func format_transition(edge: Resource) -> Dictionary:
 			"paused": true,
 			"rows": [{"text": "无效转换", "indent": 0, "is_group": false, "bullet": false}],
 		}
-	var prio_val: int = int(edge.get("priority"))
-	var prio_text: String = "优先级 %d" % prio_val if prio_val != 0 else ""
+	var prio_text := ""
 	var rules: Rules = edge.call("editable_rules") as Rules
 	if rules == null or rules.conditions.is_empty():
 		return {

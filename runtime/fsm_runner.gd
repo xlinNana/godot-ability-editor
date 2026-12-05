@@ -41,6 +41,7 @@ var last_error: String = ""
 var _definition: Definition
 var _states: Dictionary = {}
 var _transitions: Array[Transition] = []
+var _state_routes: Dictionary = {}
 var _history: Array[Dictionary] = []
 var _busy: bool = false
 var _advancing_action: bool = false
@@ -89,8 +90,7 @@ func start(definition: Definition, entity_context: Context = null) -> bool:
 	for state in _definition.states:
 		_states[state.id] = state
 	_transitions.assign(_definition.transitions)
-	_transitions.sort_custom(func(a: Transition, b: Transition) -> bool:
-		return a.priority > b.priority if a.priority != b.priority else String(a.id) < String(b.id))
+	_state_routes = _build_state_routes(_definition)
 	_history.clear()
 	_action_history.clear()
 	_current_action_entry.clear()
@@ -213,8 +213,7 @@ func hot_reload_definition(definition: Definition) -> Dictionary:
 		next_states[state.id] = state
 	var next_transitions: Array[Transition] = []
 	next_transitions.assign(next_def.transitions)
-	next_transitions.sort_custom(func(a: Transition, b: Transition) -> bool:
-		return a.priority > b.priority if a.priority != b.priority else String(a.id) < String(b.id))
+	var next_state_routes := _build_state_routes(next_def)
 	var old_state: State = _states.get(current_state_id) as State
 	var new_state: State = next_states.get(current_state_id) as State
 	var target_id: StringName = current_state_id
@@ -228,6 +227,7 @@ func hot_reload_definition(definition: Definition) -> Dictionary:
 		_definition = next_def
 		_states = next_states
 		_transitions = next_transitions
+		_state_routes = next_state_routes
 		if new_state != null and not _current_action_entry.is_empty():
 			_current_action_entry["state_name"] = _state_label(new_state, current_state_id)
 		Log.info("FSM", "FsmRunner", "FSM_HOT_RELOAD_SEAMLESS", "FSM hot-reloaded seamlessly without interrupting current state", {
@@ -244,6 +244,7 @@ func hot_reload_definition(definition: Definition) -> Dictionary:
 	_definition = next_def
 	_states = next_states
 	_transitions = next_transitions
+	_state_routes = next_state_routes
 	_pending_entry_transition = &""
 	_pending_entry_info = {"from_state_name": "", "condition": "热更新重载"}
 	_enter(target_id)
@@ -721,42 +722,69 @@ func _exit(reason: StringName) -> void:
 		notification_emitted.emit(&"state_exited", {"state": previous, "reason": reason})
 
 
+func _build_state_routes(definition: Definition) -> Dictionary:
+	var table := {}
+	if definition == null:
+		return table
+	for state in definition.states:
+		if state != null and state.is_concrete():
+			table[state.id] = definition.reachable_routes_for_state(state.id)
+	return table
+
+
 func _select_transition(events: Array[Dictionary]) -> Dictionary:
 	if not _can_continue():
 		return {}
-	for edge in _transitions:
-		if not _definition.source_matches(edge.source, current_state_id):
-			continue
-		if edge.rules != null:
-			var route := _select_rules_transition(edge, events)
-			if not route.is_empty(): return route
-			continue
-		if not _legacy_edge_ready(edge):
-			continue
-		if edge.trigger == Transition.Trigger.EVENT:
-			for event in events:
-				if event.execution_id != 0 and event.execution_id != context.active_execution_id:
-					continue
-				if event.name == edge.event_name:
-					var route := _resolve_route(edge, event, {}, [])
-					if not route.is_empty(): return route
-		elif edge.condition == null or edge.condition.evaluate_effective(context):
-			var route := _resolve_route(edge, {}, {}, [], false)
-			if not route.is_empty(): return route
+	var routes: Array = _state_routes.get(current_state_id, [])
+	for route_info in routes:
+		var matched := _evaluate_precomputed_route(route_info, events)
+		if not matched.is_empty():
+			return matched
 	return {}
 
 
-func _select_rules_transition(edge: Transition, events: Array[Dictionary]) -> Dictionary:
+func _evaluate_precomputed_route(route_info: Dictionary, events: Array[Dictionary]) -> Dictionary:
+	var edges: Array = route_info.get("edges", [])
+	var conduits: Array = route_info.get("conduits", [])
+	if edges.is_empty():
+		return {}
 	# Prefer a complete route without an event. A fallback event must make
 	# a difference somewhere along the same route, including conduit exits.
-	var route := _resolve_route(edge, {}, {}, [])
-	if not route.is_empty(): return route
+	if _route_passes(edges, conduits, {}):
+		return {"edge": edges[0], "event": {}, "target": route_info.target, "route": edges}
 	for event in events:
 		if event.execution_id != 0 and event.execution_id != context.active_execution_id:
 			continue
-		route = _resolve_route(edge, event, {}, [])
-		if not route.is_empty(): return route
+		if _route_passes(edges, conduits, event):
+			return {"edge": edges[0], "event": event, "target": route_info.target, "route": edges}
 	return {}
+
+
+## Evaluate the entire instantaneous route before exiting the current action.
+## Every condition sees the original action/tags and the same triggering event.
+func _route_passes(edges: Array, conduits: Array, event: Dictionary) -> bool:
+	for i in range(edges.size()):
+		if not _can_continue():
+			return false
+		var edge: Transition = edges[i] as Transition
+		if edge == null:
+			return false
+		if edge.rules != null:
+			if not edge.rules.evaluate(context, event):
+				return false
+		else:
+			if not _legacy_edge_ready(edge):
+				return false
+			if edge.trigger == Transition.Trigger.EVENT:
+				if event.is_empty() or event.get("name", &"") != edge.event_name:
+					return false
+			if edge.condition != null and not edge.condition.evaluate_effective(context, event):
+				return false
+		if i < conduits.size():
+			var conduit: State = conduits[i] as State
+			if conduit != null and conduit.conduit_condition != null and not conduit.conduit_condition.evaluate_effective(context, event):
+				return false
+	return true
 
 
 func _legacy_edge_ready(edge: Transition) -> bool:
@@ -765,37 +793,6 @@ func _legacy_edge_ready(edge: Transition) -> bool:
 		if edge.interrupt == Transition.Interrupt.REQUIRE_TAG and not context.has_tag(edge.required_tag): return false
 		if edge.interrupt == Transition.Interrupt.REQUIRE_STATE and not context.has_state(edge.required_state): return false
 	return edge.trigger != Transition.Trigger.ACTION_COMPLETED or _action_completed()
-
-
-## Resolve the entire instantaneous route before exiting the current action.
-## Every condition sees the original action/tags and the same triggering event.
-func _resolve_route(edge: Transition, event: Dictionary, visited: Dictionary, path: Array,
-		check_condition: bool = true) -> Dictionary:
-	if not _can_continue(): return {}
-	if check_condition:
-		if edge.rules != null:
-			if not edge.rules.evaluate(context, event): return {}
-		elif edge.condition != null and not edge.condition.evaluate_effective(context, event):
-			return {}
-	var route := path.duplicate()
-	route.append(edge)
-	var target: State = _states[edge.target]
-	if target.kind != State.Kind.CONDUIT:
-		var resolved := _definition.resolve_state(target.id)
-		if resolved.is_empty() or (resolved == current_state_id and not edge.allow_self): return {}
-		return {"edge": route[0], "event": event, "target": resolved, "route": route}
-	if visited.has(target.id): return {}
-	if target.conduit_condition != null and not target.conduit_condition.evaluate_effective(context, event): return {}
-	var ancestors := visited.duplicate()
-	ancestors[target.id] = true
-	for outgoing in _transitions:
-		if outgoing.source != target.id: continue
-		if outgoing.rules == null:
-			if not _legacy_edge_ready(outgoing): continue
-			if outgoing.trigger == Transition.Trigger.EVENT and event.get("name", &"") != outgoing.event_name: continue
-		var result := _resolve_route(outgoing, event, ancestors, route)
-		if not result.is_empty(): return result
-	return {}
 
 
 func _commit(selection: Dictionary) -> void:

@@ -135,6 +135,181 @@ func source_matches(source: StringName, active: StringName) -> bool:
 	return state.kind == State.Kind.ALIAS and (state.alias_mode == State.AliasMode.ANYSTATE or active in state.alias_states)
 
 
+## Collect all reachable complete transition routes from a concrete state,
+## penetrating aliases and conduits, sorted by source_state.transition_priority_order.
+func reachable_routes_for_state(source_state_id: StringName) -> Array[Dictionary]:
+	var source_state := find_state(source_state_id)
+	if source_state == null or not source_state.is_concrete():
+		return []
+	var state_map := {}
+	var state_order_index := {}
+	for i in range(states.size()):
+		var st := states[i]
+		if st != null and not st.id.is_empty():
+			state_map[st.id] = st
+			if not state_order_index.has(st.id):
+				state_order_index[st.id] = i
+	var outgoing_by_source := {}
+	for edge in transitions:
+		if edge == null:
+			continue
+		var list: Array = outgoing_by_source.get(edge.source, [])
+		list.append(edge)
+		outgoing_by_source[edge.source] = list
+
+	var routes: Array[Dictionary] = []
+	for edge in transitions:
+		if edge == null or not source_matches(edge.source, source_state_id):
+			continue
+		var specificity := _source_specificity(edge.source, source_state_id, state_map)
+		_collect_reachable_routes(source_state_id, edge, specificity, state_map, outgoing_by_source, {}, [], [], routes)
+
+	var priority_index := {}
+	var rank := 0
+	for target_id in source_state.transition_priority_order:
+		if not target_id.is_empty() and not priority_index.has(target_id):
+			priority_index[target_id] = rank
+			rank += 1
+
+	var unlisted_rank := 2147483647
+	routes.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var target_a: StringName = a.target
+		var target_b: StringName = b.target
+		var pa: int = int(priority_index.get(target_a, unlisted_rank))
+		var pb: int = int(priority_index.get(target_b, unlisted_rank))
+		if pa != pb:
+			return pa < pb
+		if target_a != target_b:
+			var sa: int = int(state_order_index.get(target_a, unlisted_rank))
+			var sb: int = int(state_order_index.get(target_b, unlisted_rank))
+			if sa != sb:
+				return sa < sb
+			return String(target_a) < String(target_b)
+		var spec_a: int = int(a.specificity)
+		var spec_b: int = int(b.specificity)
+		if spec_a != spec_b:
+			return spec_a < spec_b
+		var hops_a: int = (a.edges as Array).size()
+		var hops_b: int = (b.edges as Array).size()
+		if hops_a != hops_b:
+			return hops_a < hops_b
+		return String(a.route_key) < String(b.route_key)
+	)
+	return routes
+
+
+## Return unique reachable concrete target states for a concrete state in exact priority order.
+func reachable_targets_for_state(source_state_id: StringName) -> Array[Dictionary]:
+	var routes := reachable_routes_for_state(source_state_id)
+	var grouped: Array[Dictionary] = []
+	var index_by_target := {}
+	for route in routes:
+		var target_id: StringName = route.target
+		var edges: Array = route.edges
+		var route_paused := _route_has_empty_rules(edges)
+		if not index_by_target.has(target_id):
+			var edge_ids: Array[StringName] = []
+			for edge in edges:
+				if edge != null and not edge_ids.has(edge.id):
+					edge_ids.append(edge.id)
+			var entry_routes: Array[Dictionary] = [route]
+			index_by_target[target_id] = grouped.size()
+			grouped.append({
+				"target_id": target_id,
+				"target_state": find_state(target_id),
+				"routes": entry_routes,
+				"edge_ids": edge_ids,
+				"all_paused": route_paused,
+				"is_self": target_id == source_state_id,
+			})
+		else:
+			var existing: Dictionary = grouped[int(index_by_target[target_id])]
+			var existing_routes: Array[Dictionary] = existing.routes
+			existing_routes.append(route)
+			var existing_edge_ids: Array[StringName] = existing.edge_ids
+			for edge in edges:
+				if edge != null and not existing_edge_ids.has(edge.id):
+					existing_edge_ids.append(edge.id)
+			if not route_paused:
+				existing["all_paused"] = false
+	return grouped
+
+
+func effective_priority_order_for_state(source_state_id: StringName) -> Array[StringName]:
+	var result: Array[StringName] = []
+	for entry in reachable_targets_for_state(source_state_id):
+		result.append(entry.target_id)
+	return result
+
+
+func _source_specificity(source: StringName, active: StringName, state_map: Dictionary) -> int:
+	if source.is_empty():
+		return 3
+	var st: State = state_map.get(source) as State
+	if st == null:
+		return 4
+	if st.is_concrete() and source == active:
+		return 0
+	if st.kind == State.Kind.ALIAS:
+		if st.alias_mode == State.AliasMode.SINGLE:
+			return 1
+		if st.alias_mode == State.AliasMode.NORMAL:
+			return 2
+		return 3
+	return 4
+
+
+func _collect_reachable_routes(
+	source_state_id: StringName,
+	edge: Transition,
+	specificity: int,
+	state_map: Dictionary,
+	outgoing_by_source: Dictionary,
+	visited_conduits: Dictionary,
+	edge_path: Array[Transition],
+	conduit_path: Array[State],
+	out_routes: Array[Dictionary]
+) -> void:
+	if edge == null:
+		return
+	var target: State = state_map.get(edge.target) as State
+	if target == null:
+		return
+	var next_edges: Array[Transition] = edge_path.duplicate()
+	next_edges.append(edge)
+	if target.kind != State.Kind.CONDUIT:
+		var resolved := resolve_state(target.id)
+		if resolved.is_empty() or (resolved == source_state_id and not edge.allow_self):
+			return
+		var key_parts := PackedStringArray()
+		for seg in next_edges:
+			key_parts.append(String(seg.id))
+		out_routes.append({
+			"target": resolved,
+			"edges": next_edges,
+			"conduits": conduit_path.duplicate(),
+			"specificity": specificity,
+			"route_key": ">".join(key_parts),
+		})
+		return
+	if visited_conduits.has(target.id):
+		return
+	var next_visited := visited_conduits.duplicate()
+	next_visited[target.id] = true
+	var next_conduits: Array[State] = conduit_path.duplicate()
+	next_conduits.append(target)
+	var outgoing_list: Array = outgoing_by_source.get(target.id, [])
+	for outgoing in outgoing_list:
+		_collect_reachable_routes(source_state_id, outgoing as Transition, specificity, state_map, outgoing_by_source, next_visited, next_edges, next_conduits, out_routes)
+
+
+static func _route_has_empty_rules(edges: Array) -> bool:
+	for edge in edges:
+		if edge is Transition and edge.rules != null and edge.rules.conditions.is_empty():
+			return true
+	return false
+
+
 ## Structural sources for pose-only previews, without evaluating game conditions.
 func preview_sources(source: StringName, visited: Dictionary = {}) -> Array[State]:
 	var result: Array[State] = []

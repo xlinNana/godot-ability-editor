@@ -15,7 +15,8 @@ enum Interrupt { ANYTIME, AFTER_COMPLETION, REQUIRE_TAG, REQUIRE_STATE }
 @export var trigger: Trigger = Trigger.CONTINUOUS
 @export var event_name: StringName
 @export var condition: Condition
-@export var priority: int = 0
+## Legacy field kept for silent deserialization compatibility; runtime priority is defined on PXState.transition_priority_order.
+@export_storage var priority: int = 0
 @export var interrupt: Interrupt = Interrupt.ANYTIME
 @export var required_tag: StringName
 @export var required_state: SystemState.State = SystemState.State.WINDUP

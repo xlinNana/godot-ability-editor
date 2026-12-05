@@ -242,6 +242,7 @@ func _ensure_inspector_localization() -> void:
 		inspector_localization.document_edit = _edit_document_resource
 		inspector_localization.entity_profile_provider = _current_profile
 		inspector_localization.context_provider = workspace.inspector_context_for
+		inspector_localization.transition_route_focus = _focus_transition_route
 		inspector_localization.scoped_document_editing = true
 		inspector_localization.document_scope = _scoped_resource
 		return
@@ -250,6 +251,7 @@ func _ensure_inspector_localization() -> void:
 	inspector_localization.document_edit = _edit_document_resource
 	inspector_localization.entity_profile_provider = _current_profile
 	inspector_localization.context_provider = workspace.inspector_context_for
+	inspector_localization.transition_route_focus = _focus_transition_route
 	inspector_localization.scoped_document_editing = true
 	inspector_localization.document_scope = _scoped_resource
 	add_inspector_plugin(inspector_localization)
@@ -261,6 +263,12 @@ func _ensure_inspector_localization() -> void:
 func _current_definition() -> Resource:
 	var editor := _inspected_editor()
 	return editor.definition if is_instance_valid(editor) else null
+
+
+func _focus_transition_route(edge_ids: Array[StringName], target_state_id: StringName) -> void:
+	var editor := _inspected_editor()
+	if is_instance_valid(editor) and editor.has_method("highlight_transition_target"):
+		editor.call("highlight_transition_target", edge_ids, target_state_id)
 
 func _current_profile() -> Resource:
 	var resource := EditorInterface.get_inspector().get_edited_object() as Resource

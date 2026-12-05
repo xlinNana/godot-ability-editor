@@ -16,6 +16,8 @@ enum AliasMode { SINGLE, ANYSTATE, NORMAL }
 @export var alias_states: Array[StringName] = []
 @export var conduit_condition: Condition
 @export var editor_position: Vector2
+## Ordered list of reachable concrete target state IDs (earlier = higher priority).
+@export_storage var transition_priority_order: Array[StringName] = []
 
 
 func accepts_incoming() -> bool:

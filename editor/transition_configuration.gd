@@ -43,7 +43,6 @@ var inspect_condition: Callable
 
 var _source: Label
 var _target: Label
-var _priority_spin: SpinBox
 var _allow_self_check: CheckBox
 var _condition_editor: ConditionEditor
 var _validation_panel: PanelContainer
@@ -185,30 +184,6 @@ func _build_settings_strip() -> void:
 	settings_row.add_theme_constant_override("v_separation", 3)
 	settings_panel.add_child(settings_row)
 
-	var prio_box := HBoxContainer.new()
-	prio_box.add_theme_constant_override("separation", 6)
-	settings_row.add_child(prio_box)
-
-	var prio_label := Label.new()
-	prio_label.text = "优先级"
-	prio_label.theme_type_variation = "SectionTitle"
-	prio_label.add_theme_font_size_override("font_size", 12)
-	prio_label.tooltip_text = "数值越大越优先触发；相同优先级按转换标识排序。"
-	prio_box.add_child(prio_label)
-
-	_priority_spin = SpinBox.new()
-	_priority_spin.name = "ConditionPrioritySpin"
-	_priority_spin.min_value = -10000.0
-	_priority_spin.max_value = 10000.0
-	_priority_spin.step = 1.0
-	_priority_spin.rounded = true
-	_priority_spin.allow_lesser = true
-	_priority_spin.allow_greater = true
-	_priority_spin.custom_minimum_size = Vector2(70, 22)
-	_priority_spin.tooltip_text = "转换优先级（整数，数值越大越优先）。"
-	_priority_spin.value_changed.connect(_on_priority_changed)
-	prio_box.add_child(_priority_spin)
-
 	_allow_self_check = CheckBox.new()
 	_allow_self_check.name = "ConditionAllowSelfCheck"
 	_allow_self_check.text = "允许自身重入"
@@ -229,8 +204,6 @@ func _refresh(force: bool = false) -> void:
 	_target.tooltip_text = "目标：" + target_name
 
 	_syncing_ui = true
-	if is_instance_valid(_priority_spin) and (force or not _priority_spin.get_line_edit().has_focus()):
-		_priority_spin.set_value_no_signal(edge.priority)
 	if is_instance_valid(_allow_self_check):
 		_allow_self_check.set_pressed_no_signal(edge.allow_self)
 	_syncing_ui = false
@@ -247,8 +220,6 @@ func _refresh(force: bool = false) -> void:
 
 
 func commit_pending_edits() -> void:
-	if is_instance_valid(_priority_spin) and is_instance_valid(_priority_spin.get_line_edit()) and _priority_spin.get_line_edit().has_focus():
-		_priority_spin.apply()
 	if is_instance_valid(_condition_editor):
 		_condition_editor.commit_pending_edits()
 
@@ -269,14 +240,6 @@ func _on_condition_edited() -> void:
 	if not is_inside_tree() or is_queued_for_deletion():
 		return
 	_refresh(false)
-
-
-func _on_priority_changed(value: float) -> void:
-	if _syncing_ui or edge == null or not is_instance_valid(_condition_editor):
-		return
-	var next_priority := roundi(value)
-	if next_priority != edge.priority:
-		_condition_editor.commit_object_edit(edge, {"priority": next_priority}, "修改转换优先级")
 
 
 func _on_allow_self_toggled(enabled: bool) -> void:

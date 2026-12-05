@@ -1958,6 +1958,9 @@ func inspector_context_for(object: Object) -> Dictionary:
 		return _inspector_ctx_cache
 	var inspect_nested := func(resource: Resource) -> void:
 		_property_inspection_requested(editor, resource, context)
+	var focus_route := func(edge_ids: Array[StringName], target_state_id: StringName) -> void:
+		if is_instance_valid(editor) and editor.has_method("highlight_transition_target"):
+			editor.call("highlight_transition_target", edge_ids, target_state_id)
 	_inspector_ctx_key = cache_key
 	_inspector_ctx_cache = {"document_provider": func() -> Resource: return editor.definition,
 		"document_edit": _property_edit.bind(editor, context),
@@ -1965,6 +1968,7 @@ func inspector_context_for(object: Object) -> Dictionary:
 		"document_scope": _property_scope.bind(editor),
 		"inspected_object_provider": property_panel.get_edited_resource,
 		"resource_inspection": inspect_nested,
+		"transition_route_focus": focus_route,
 		"scoped_document_editing": true}
 	return _inspector_ctx_cache
 

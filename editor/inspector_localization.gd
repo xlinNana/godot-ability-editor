@@ -7,6 +7,7 @@ const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_them
 const Transition = preload("res://addons/ability_editor/resources/transition.gd")
 const TransitionConfiguration = preload("res://addons/ability_editor/editor/transition_configuration.gd")
 const State = preload("res://addons/ability_editor/resources/state.gd")
+const StateTransitionList = preload("res://addons/ability_editor/editor/state_transition_list.gd")
 const AliasPicker = preload("res://addons/ability_editor/editor/alias_state_picker.gd")
 const ActionClip = preload("res://addons/ability_editor/resources/action_clip.gd")
 const ActionTiming = preload("res://addons/ability_editor/editor/action_timing.gd")
@@ -28,8 +29,9 @@ var entity_profile_provider: Callable
 var context_provider: Callable
 var inspected_object_provider: Callable
 var resource_inspection: Callable
+var transition_route_focus: Callable
 const CONTEXT_FIELDS = ["document_provider", "document_edit", "entity_profile_provider", "document_scope",
-	"inspected_object_provider", "resource_inspection", "scoped_document_editing"]
+	"inspected_object_provider", "resource_inspection", "transition_route_focus", "scoped_document_editing"]
 ## Multi-document workspaces opt in so native controls use the owning file's
 ## history instead of Godot's shared Inspector undo history.
 var scoped_document_editing: bool = false
@@ -92,7 +94,6 @@ const SCHEMAS = {
 		"trigger": ["触发方式", "持续检查：每次更新检查；事件触发：收到指定事件时检查；动作完成：关联动作完成后检查。", "持续检查:0,事件触发:1,动作完成:2"],
 		"event_name": ["触发事件", "触发方式为事件触发时，填写需要接收的事件名称。"],
 		"condition": ["跳转条件", "触发后还需满足的条件；为空表示不增加额外限制。可使用数值判断或条件组合。"],
-		"priority": ["转换优先级", "数值越大越优先；数值相同时按转换标识排序。"],
 		"interrupt": ["打断规则", "决定是否允许离开当前动作。此规则与触发方式、跳转条件共同生效。", "随时允许:0,动作完成后:1,指定标签期间:2,指定系统状态期间:3"],
 		"required_tag": ["所需动作标签", "打断规则为指定标签期间时，只有该标签处于激活状态才允许跳转。"],
 		"required_state": ["所需系统状态", "打断规则为指定系统状态期间时，只有状态轨道中的此状态生效才允许跳转；可用前摇、释放、后摇1、后摇2规定动画切换窗口。", "前摇:0,释放:1,后摇1:2,后摇2:3,禁止移动输入:4,禁止旋转输入:5,忽略 Root Motion:6,忽略重力:7,预输入:8"],
@@ -856,7 +857,7 @@ func _parse_property_scoped(object: Object, type: Variant.Type, name: String, hi
 	if object is State:
 		if name == "id": return true # Internal stable identifier managed by the editor.
 		if name in ["alias_mode", "alias_states"]: return true # Combined picker owns atomic mode/member edits.
-		if name == "action" and not object.is_concrete(): return true
+		if name in ["action", "editor_position", "transition_priority_order"]: return true
 		if name == "blend_space" and object.kind != State.Kind.BLEND_2D: return true
 		if name == "conduit_condition" and object.kind != State.Kind.CONDUIT: return true
 	var field: Array = fields.get(name, [name, ""])
@@ -924,6 +925,23 @@ func _parse_property_scoped(object: Object, type: Variant.Type, name: String, hi
 	editor.tooltip_text = "%s\n字段：%s" % [field[1], name]
 	_add_document_property(object, name, editor, field[0], scoped_flag)
 	return true
+
+
+func _parse_end(object: Object) -> void:
+	if _building_native: return
+	var previous := _push_context(object)
+	_parse_end_scoped(object)
+	_restore_context(previous)
+
+
+func _parse_end_scoped(object: Object) -> void:
+	if object is State and object.is_concrete() and _inspected_object() == object:
+		var list := StateTransitionList.new()
+		list.state = object
+		list.definition_provider = document_provider
+		list.apply_edit = document_edit
+		list.route_focus = transition_route_focus
+		add_custom_control(list)
 
 
 func _uses_transition_configuration(object: Object) -> bool:

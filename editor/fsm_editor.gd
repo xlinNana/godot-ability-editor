@@ -246,6 +246,8 @@ func _ready() -> void:
 	config_drawer = ConfigDrawer.new()
 	config_drawer.name = "FsmConfigDrawer"
 	config_drawer.bind_graph_menu_avoidance(graph)
+	config_drawer.closed.connect(func() -> void:
+		if is_instance_valid(graph): graph.clear_highlighted_paths())
 	_graph_overlay_host.add_child(config_drawer)
 	graph.register_overlay_exclusion(config_drawer)
 	_ensure_history_hud()
@@ -1221,7 +1223,6 @@ func refresh() -> void:
 				"label": _transition_label(edge),
 				"category": src_category,
 				"paused": edge.rules != null and edge.rules.conditions.is_empty(),
-				"priority": edge.priority,
 			})
 	graph.set_transitions(visual_transitions)
 	if _reset_graph_view:
@@ -1719,11 +1720,18 @@ func _select_transition(edge: Edge) -> void:
 	if is_instance_valid(blueprint_page): blueprint_page.hide()
 	if is_instance_valid(_graph_page): _graph_page.show()
 	if is_instance_valid(blackboard_panel): blackboard_panel.show()
+	if is_instance_valid(graph): graph.clear_highlighted_paths()
 	_selected_transition = edge
 	_highlight_transition(edge)
 	_sync_transition_dialog_actions()
 	_status.text = "已选中转换：" + _transition_label(edge)
 	_inspect(edge)
+
+
+func highlight_transition_target(edge_ids: Array[StringName], target_state_id: StringName) -> void:
+	if not is_instance_valid(graph): return
+	var target_node := _node_name(target_state_id)
+	graph.focus_paths_and_target(edge_ids, target_node)
 
 
 func _highlight_transition(edge: Edge) -> void:
@@ -1935,6 +1943,7 @@ func _on_graph_empty_clicked() -> void:
 	_selected_state = null
 	_clear_transition_selection()
 	if is_instance_valid(graph):
+		graph.clear_highlighted_paths()
 		for child in graph.get_children():
 			if child is GraphNode:
 				child.selected = false
@@ -1944,6 +1953,7 @@ func _on_graph_empty_clicked() -> void:
 func _select_state(state: State) -> void:
 	_clear_transition_selection()
 	graph.clear_connection_selection(false)
+	graph.clear_highlighted_paths()
 	_selected_state = state
 	# Selecting graph nodes must not retarget an already-open timeline.
 	if (_action_state != null and is_action_window_open()) or (_blend_state != null and is_blend_window_open()):
@@ -1984,6 +1994,8 @@ func _close_config_drawer(prefer_timeline: bool = false) -> void:
 		return
 	if is_instance_valid(config_drawer) and config_drawer.is_open():
 		config_drawer.close_drawer(true)
+	if is_instance_valid(graph):
+		graph.clear_highlighted_paths()
 
 
 func _inspect_in_timeline(resource: Resource, context: Resource = null, reveal: bool = true) -> void:
@@ -2328,12 +2340,18 @@ func _delete_states(names: Array[StringName]) -> void:
 				break
 	var edits: Array = [{"object": definition, "changes": {"states": states, "transitions": edges, "initial_state": entry}}]
 	for state in states:
-		if state.kind != State.Kind.ALIAS: continue
-		var members: Array[StringName] = []
-		for member in state.alias_states:
-			if member not in ids: members.append(member)
-		if members != state.alias_states:
-			edits.append({"object": state, "changes": {"alias_states": members}})
+		if state.kind == State.Kind.ALIAS:
+			var members: Array[StringName] = []
+			for member in state.alias_states:
+				if member not in ids: members.append(member)
+			if members != state.alias_states:
+				edits.append({"object": state, "changes": {"alias_states": members}})
+		elif state.is_concrete() and not state.transition_priority_order.is_empty():
+			var order: Array[StringName] = []
+			for target_id in state.transition_priority_order:
+				if target_id not in ids: order.append(target_id)
+			if order != state.transition_priority_order:
+				edits.append({"object": state, "changes": {"transition_priority_order": order}})
 	_edit_batch(edits, "删除图块及引用")
 	if _selected_state != null and _selected_state.id in ids:
 		_selected_state = null

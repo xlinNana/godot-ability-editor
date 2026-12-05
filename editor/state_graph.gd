@@ -57,6 +57,8 @@ var _node_meta: Dictionary = {}
 var _transition_entries: Array[Dictionary] = []
 var _routes_canvas: Array[Dictionary] = []
 var _selected_connection: Dictionary = {}
+var _highlighted_edge_ids: Dictionary = {}
+var _highlighted_target_node: StringName = &""
 var _hovered_route_index: int = -1
 var _hover_fade: float = 0.0
 var _hovered_node: StringName = &""
@@ -166,6 +168,8 @@ func clear_transitions() -> void:
 	_node_meta.clear()
 	_transition_entries.clear()
 	_routes_canvas.clear()
+	_highlighted_edge_ids.clear()
+	_highlighted_target_node = &""
 	_hovered_route_index = -1
 	_hovered_anchor.clear()
 	_hovered_node = &""
@@ -286,6 +290,36 @@ func focus_node(node_name: StringName) -> void:
 	var center_graph := gn.position_offset + gn.size * 0.5
 	scroll_offset = center_graph * zoom - size * 0.5
 	_mark_routes_dirty()
+
+
+func set_highlighted_paths(edge_ids: Array[StringName], target_node: StringName) -> void:
+	_highlighted_edge_ids.clear()
+	for eid in edge_ids:
+		if not eid.is_empty():
+			_highlighted_edge_ids[eid] = true
+	_highlighted_target_node = target_node
+	_request_redraw()
+
+
+func clear_highlighted_paths() -> void:
+	if _highlighted_edge_ids.is_empty() and _highlighted_target_node.is_empty():
+		return
+	_highlighted_edge_ids.clear()
+	_highlighted_target_node = &""
+	_request_redraw()
+
+
+func focus_paths_and_target(edge_ids: Array[StringName], target_node: StringName) -> void:
+	set_highlighted_paths(edge_ids, target_node)
+	var gn := get_node_or_null(NodePath(String(target_node))) as GraphNode
+	if gn != null:
+		focus_node(target_node)
+
+
+func _is_route_highlighted(route: Dictionary) -> bool:
+	if _highlighted_edge_ids.is_empty():
+		return false
+	return _highlighted_edge_ids.has(_route_transition_id(route))
 
 
 func register_hud_control(control: Control) -> void:
@@ -492,7 +526,7 @@ func _draw_wires(canvas: Control) -> void:
 	# Pass 1: unselected & unhovered curve strokes
 	for i in range(_routes_canvas.size()):
 		var route: Dictionary = _routes_canvas[i]
-		if _is_route_selected(route) or i == _hovered_route_index:
+		if _is_route_selected(route) or _is_route_highlighted(route) or i == _hovered_route_index:
 			continue
 		if _is_route_debug_available(route) or _route_debug_triggered_weight(route) > 0.02:
 			continue
@@ -513,7 +547,7 @@ func _draw_wires(canvas: Control) -> void:
 		var font := _graph_font()
 		for i in range(_routes_canvas.size()):
 			var route: Dictionary = _routes_canvas[i]
-			if _is_route_selected(route) or i == _hovered_route_index:
+			if _is_route_selected(route) or _is_route_highlighted(route) or i == _hovered_route_index:
 				continue
 			if _is_route_debug_available(route) or _route_debug_triggered_weight(route) > 0.02:
 				continue
@@ -575,6 +609,27 @@ func _draw_overlay(canvas: Control) -> void:
 				_draw_route_flow_pulses(canvas, h_route, DEBUG_ACTIVE_COLOR)
 			if h_route.has("card"):
 				_draw_condition_card(canvas, font, h_route, h_head, 1.0, true, false, h_avail)
+
+	# 1.5. State-transition-list highlighted route wires & target node outline
+	if not _highlighted_edge_ids.is_empty():
+		for i in range(_routes_canvas.size()):
+			var p_route: Dictionary = _routes_canvas[i]
+			if _is_route_highlighted(p_route) and not _is_route_selected(p_route):
+				var p_paused: bool = bool(p_route.get("paused", false))
+				_draw_single_route(canvas, p_route, SELECTED_WIRE_COLOR, SELECTED_WIRE_COLOR, WorkspaceTheme.ACCENT_SOFT, 2.7, p_paused)
+				if p_route.has("card"):
+					_draw_condition_card(canvas, font, p_route, SELECTED_WIRE_COLOR, 1.0, false, true, false)
+	if not _highlighted_target_node.is_empty():
+		var h_gn := get_node_or_null(NodePath(String(_highlighted_target_node))) as GraphNode
+		if h_gn != null and h_gn.is_visible_in_tree():
+			var h_rect := _node_canvas_rect(h_gn)
+			var s := clampf(zoom, 0.55, 1.45)
+			var radius := float(WorkspaceTheme.NODE_RADIUS) * s
+			var glow_box := StyleBoxFlat.new()
+			glow_box.bg_color = Color(SELECTED_WIRE_COLOR.r, SELECTED_WIRE_COLOR.g, SELECTED_WIRE_COLOR.b, 0.14)
+			glow_box.set_corner_radius_all(roundi(radius + 4.0 * s))
+			glow_box.draw(canvas.get_canvas_item(), h_rect.grow(4.5 * s))
+			_draw_rounded_outline(canvas, h_rect.grow(1.5 * s), radius + 1.5 * s, SELECTED_WIRE_COLOR, maxf(2.0, 2.4 * s))
 
 	# 2. Selected wire + card lifted to topmost layer
 	for i in range(_routes_canvas.size()):
@@ -823,11 +878,9 @@ func _draw_condition_card(
 	var has_header: bool = bool(card.get("has_header", false))
 	var header_font_sz := maxi(7, roundi(float(CardFormatter.HEADER_FONT_SIZE) * scale_factor))
 	var row_font_sz := maxi(8, roundi(float(CardFormatter.ROW_FONT_SIZE) * scale_factor))
-	var badge_font_sz := maxi(7, roundi(float(CardFormatter.BADGE_FONT_SIZE) * scale_factor))
 
 	if has_header:
 		var header_left: String = String(card.get("header_left", ""))
-		var header_right: String = String(card.get("header_right", ""))
 		var header_h := float(card.get("header_height", 15.0)) * scale_factor
 		var header_ascent := font.get_ascent(header_font_sz)
 		var h_col := WorkspaceTheme.ACCENT_GLOW
@@ -845,8 +898,6 @@ func _draw_condition_card(
 			header_font_sz,
 			h_col
 		)
-		if not header_right.is_empty():
-			_draw_priority_badge(canvas, font, header_right, badge_font_sz, rect.end.x - pad_x, cursor_y + header_h * 0.5, scale_factor, alpha)
 		cursor_y += header_h + (CardFormatter.HEADER_DIVIDER_GAP * 0.5) * scale_factor
 		canvas.draw_line(
 			Vector2(rect.position.x + pad_x, cursor_y),
@@ -859,7 +910,6 @@ func _draw_condition_card(
 	var rows: Array = card.get("rows", [])
 	var row_h := float(card.get("row_height", 16.0)) * scale_factor
 	var row_ascent := font.get_ascent(row_font_sz)
-	var inline_badge: String = String(card.get("inline_badge", ""))
 	for i in range(rows.size()):
 		var row: Dictionary = rows[i]
 		var indent_px := float(int(row.get("indent", 0))) * CardFormatter.INDENT_STEP * scale_factor
@@ -879,43 +929,7 @@ func _draw_condition_card(
 			row_font_sz,
 			row_col
 		)
-		if i == 0 and not has_header and not inline_badge.is_empty():
-			_draw_priority_badge(canvas, font, inline_badge, badge_font_sz, rect.end.x - pad_x, cursor_y + row_h * 0.5, scale_factor, alpha)
 		cursor_y += row_h + CardFormatter.ROW_GAP * scale_factor
-
-
-func _draw_priority_badge(
-	canvas: Control,
-	font: Font,
-	text: String,
-	font_size: int,
-	right_x: float,
-	center_y: float,
-	scale_factor: float,
-	alpha: float
-) -> void:
-	var t_size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
-	var b_pad_x := CardFormatter.BADGE_PAD_X * scale_factor
-	var bw := t_size.x + b_pad_x * 2.0
-	var bh := maxf(t_size.y, font.get_height(font_size)) + 2.0 * scale_factor
-	var brect := Rect2(Vector2(right_x - bw, center_y - bh * 0.5), Vector2(bw, bh))
-	var bstyle := StyleBoxFlat.new()
-	bstyle.bg_color = Color(WorkspaceTheme.AMBER.r, WorkspaceTheme.AMBER.g, WorkspaceTheme.AMBER.b, 0.16 * alpha)
-	bstyle.border_color = Color(WorkspaceTheme.AMBER.r, WorkspaceTheme.AMBER.g, WorkspaceTheme.AMBER.b, 0.45 * alpha)
-	bstyle.set_border_width_all(1)
-	bstyle.set_corner_radius_all(maxi(2, roundi(4.0 * scale_factor)))
-	bstyle.draw(canvas.get_canvas_item(), brect)
-	var bcol := WorkspaceTheme.AMBER.lightened(0.22)
-	bcol.a = alpha
-	canvas.draw_string(
-		font,
-		Vector2(brect.position.x + b_pad_x, brect.position.y + (bh - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)),
-		text,
-		HORIZONTAL_ALIGNMENT_LEFT,
-		-1,
-		font_size,
-		bcol
-	)
 
 
 func _draw_connection_preview(canvas: Control) -> void:
