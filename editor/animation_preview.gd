@@ -17,6 +17,8 @@ var compact_mode: bool = false
 var stage_scene: PackedScene = StageScene
 var show_root_motion_toggle: bool = false
 var root_motion_enabled: bool = true
+var behavior_preview_enabled: bool = true
+var selected_behavior_item: Resource
 var rig: Node3D
 var clip: Resource
 var blend_space: Resource
@@ -29,6 +31,7 @@ var _play_button: Button
 var _focus_button: Button
 var _reset_button: Button
 var _root_motion_button: Button
+var _behavior_preview_button: Button
 var _tools: Control
 var _binding: Array = []
 var _world: Node3D
@@ -42,6 +45,11 @@ var _focus_pending: bool = false
 var _needs_adapter_rebind: bool = false
 var _help: Label
 var _configuration_errors: PackedStringArray = []
+var _overlay_wire_mesh: ImmediateMesh
+var _overlay_wire_instance: MeshInstance3D
+var _overlay_fill_root: Node3D
+var _overlay_fill_pool: Array[Dictionary] = []
+var _last_root_motion_yaw: float = 0.0
 
 
 func _is_root_motion_toggle_shown() -> bool:
@@ -83,9 +91,11 @@ func configure_stage(scene: PackedScene, enable_root_motion_toggle: bool = false
 			playing = saved_playing
 		return
 	_ensure_root_motion_button()
+	_ensure_behavior_preview_button()
 	_apply_compact_mode()
 	_apply_root_motion_transform()
 	_update_root_motion_button()
+	_update_behavior_preview_button()
 	if is_instance_valid(rig):
 		rig.update_visuals()
 
@@ -150,6 +160,7 @@ func _ensure_scene() -> bool:
 	var target_stage: PackedScene = _resolved_stage_scene()
 	if is_instance_valid(_stage) and _active_stage_scene == target_stage:
 		_ensure_root_motion_button()
+		_ensure_behavior_preview_button()
 		_ensure_compact_tools()
 		return false
 	# Hot reload replaces only disposable children, preserving the FSM draft.
@@ -159,6 +170,11 @@ func _ensure_scene() -> bool:
 	rig = null
 	_help = null
 	_root_motion_button = null
+	_behavior_preview_button = null
+	_overlay_wire_mesh = null
+	_overlay_wire_instance = null
+	_overlay_fill_root = null
+	_overlay_fill_pool.clear()
 	_rig_kind = ""
 	_binding.clear()
 	_view = CameraView.new()
@@ -218,9 +234,11 @@ func _ensure_scene() -> bool:
 	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_label)
 	_ensure_root_motion_button()
+	_ensure_behavior_preview_button()
 	_ensure_compact_tools()
 	_apply_compact_mode()
 	_update_root_motion_button()
+	_update_behavior_preview_button()
 	return true
 
 
@@ -273,6 +291,14 @@ func _apply_compact_mode() -> void:
 			_root_motion_button.add_theme_font_size_override("font_size", 11)
 		else:
 			_root_motion_button.remove_theme_font_size_override("font_size")
+	if is_instance_valid(_behavior_preview_button):
+		_behavior_preview_button.visible = _is_root_motion_toggle_shown()
+		_behavior_preview_button.theme_type_variation = "ToolbarButton"
+		_behavior_preview_button.custom_minimum_size.y = 22 if compact_mode else 0
+		if compact_mode:
+			_behavior_preview_button.add_theme_font_size_override("font_size", 11)
+		else:
+			_behavior_preview_button.remove_theme_font_size_override("font_size")
 	if is_instance_valid(_help):
 		_help.custom_minimum_size = Vector2(20, 22) if compact_mode else Vector2(24, 0)
 		if compact_mode:
@@ -311,6 +337,53 @@ func _on_root_motion_toggled(enabled: bool) -> void:
 	_update_root_motion_button()
 	if is_instance_valid(rig):
 		rig.update_visuals()
+	_update_behavior_overlays()
+
+
+func _ensure_behavior_preview_button() -> void:
+	var tools := _tools if is_instance_valid(_tools) else find_child("PreviewTools", true, false)
+	if tools == null:
+		return
+	if not is_instance_valid(_behavior_preview_button):
+		_behavior_preview_button = tools.get_node_or_null("BehaviorPreviewToggle") as Button
+		if _behavior_preview_button == null:
+			_behavior_preview_button = Button.new()
+			_behavior_preview_button.name = "BehaviorPreviewToggle"
+			_behavior_preview_button.text = "行为预览"
+			_behavior_preview_button.toggle_mode = true
+			_behavior_preview_button.focus_mode = Control.FOCUS_NONE
+			_behavior_preview_button.theme_type_variation = "ToolbarButton"
+			_behavior_preview_button.toggled.connect(_on_behavior_preview_toggled)
+			tools.add_child(_behavior_preview_button)
+			if is_instance_valid(_help) and _help.get_parent() == tools:
+				tools.move_child(_behavior_preview_button, _help.get_index())
+	_update_behavior_preview_button()
+
+
+func _update_behavior_preview_button() -> void:
+	if not is_instance_valid(_behavior_preview_button):
+		return
+	var shown := _is_root_motion_toggle_shown()
+	_behavior_preview_button.visible = shown
+	_behavior_preview_button.set_pressed_no_signal(behavior_preview_enabled)
+	_behavior_preview_button.tooltip_text = (
+		"已开启行为 3D 范围预览：实时显示当前帧生效的区间/事件形状，选中的轨道项在区间外也会以淡色显示。"
+		if behavior_preview_enabled
+		else "已关闭行为 3D 范围预览。点击开启。"
+	)
+
+
+func _on_behavior_preview_toggled(enabled: bool) -> void:
+	behavior_preview_enabled = enabled
+	_update_behavior_preview_button()
+	_update_behavior_overlays()
+
+
+func set_selected_behavior_item(item: Resource) -> void:
+	if selected_behavior_item == item:
+		return
+	selected_behavior_item = item
+	_update_behavior_overlays()
 
 
 func _has_active_root_motion() -> bool:
@@ -353,6 +426,7 @@ func _apply_root_motion_transform() -> void:
 	)
 	rig.position = Vector3.ZERO
 	rig.rotation = Vector3(0.0, base_rotation_y, 0.0)
+	_last_root_motion_yaw = 0.0
 	if not (_is_root_motion_toggle_shown() and _is_root_motion_enabled()):
 		return
 	if not _has_active_root_motion():
@@ -368,6 +442,7 @@ func _apply_root_motion_transform() -> void:
 	else:
 		world_translation = rig.global_basis * local_translation
 	var yaw := _extract_root_motion_yaw(motion_delta.basis, skel)
+	_last_root_motion_yaw = yaw
 	rig.position = world_translation
 	rig.rotation.y = base_rotation_y + yaw
 
@@ -549,6 +624,7 @@ func seek(value: float) -> void:
 		return
 	_apply_root_motion_transform()
 	rig.update_visuals()
+	_update_behavior_overlays()
 	var status := "%s    帧 %.1f / %s" % [clip.display_name, frame, clip.total_frames]
 	if not _configuration_errors.is_empty():
 		status += "\n动作配置需要修复（仅预览动画）：" + "; ".join(_configuration_errors)
@@ -580,6 +656,8 @@ func _process(delta: float) -> void:
 	if not is_visible_in_tree():
 		release_camera()
 		return
+	if clip != null and is_instance_valid(rig):
+		_update_behavior_overlays()
 	if not playing or clip == null or not is_instance_valid(rig): return
 	if _adapter_needs_rebind() and not _ensure_adapter_bound(): return
 	if not is_finite(clip.speed) or clip.speed < 0.0:
@@ -597,3 +675,287 @@ func _process(delta: float) -> void:
 		playing = false
 	else:
 		seek(_time * clip.frames_per_second)
+
+
+func _ensure_behavior_overlay_nodes() -> void:
+	if not is_instance_valid(_world):
+		return
+	if not is_instance_valid(_overlay_wire_instance):
+		_overlay_wire_mesh = ImmediateMesh.new()
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.vertex_color_use_as_albedo = true
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		_overlay_wire_instance = MeshInstance3D.new()
+		_overlay_wire_instance.name = "__PXBehaviorWireOverlay"
+		_overlay_wire_instance.mesh = _overlay_wire_mesh
+		_overlay_wire_instance.material_override = mat
+		_overlay_wire_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_world.add_child(_overlay_wire_instance)
+	if not is_instance_valid(_overlay_fill_root):
+		_overlay_fill_root = Node3D.new()
+		_overlay_fill_root.name = "__PXBehaviorFillOverlay"
+		_world.add_child(_overlay_fill_root)
+
+
+func _hide_behavior_overlays() -> void:
+	if _overlay_wire_mesh != null:
+		_overlay_wire_mesh.clear_surfaces()
+	for slot in _overlay_fill_pool:
+		var inst: MeshInstance3D = slot.get("mesh_instance") as MeshInstance3D
+		if is_instance_valid(inst):
+			inst.visible = false
+
+
+func _update_behavior_overlays() -> void:
+	if not behavior_preview_enabled or clip == null or not is_instance_valid(rig) or not is_instance_valid(_world):
+		_hide_behavior_overlays()
+		return
+	_ensure_behavior_overlay_nodes()
+	if _overlay_wire_mesh == null:
+		return
+	_overlay_wire_mesh.clear_surfaces()
+
+	var entries := _collect_behavior_preview_entries()
+	if entries.is_empty():
+		_hide_behavior_overlays()
+		return
+
+	var lines: Array = [] # [Vector3, Vector3, Color]
+	var fill_slot_index := 0
+
+	for entry in entries:
+		var desc: Dictionary = entry.desc
+		var shape: Shape3D = desc.get("shape") as Shape3D
+		if shape == null:
+			continue
+		var is_active: bool = bool(entry.active)
+		var is_selected: bool = bool(entry.selected)
+		var base_color: Color = desc.get("color", Color(1.0, 0.35, 0.25))
+		var wire_alpha: float = float(desc.get("wire_opacity", 0.85))
+		var fill_alpha: float = float(desc.get("fill_opacity", 0.14))
+		if not is_active:
+			wire_alpha *= 0.45
+			fill_alpha *= 0.4
+		elif is_selected:
+			wire_alpha = minf(1.0, wire_alpha + 0.12)
+			fill_alpha = minf(0.28, fill_alpha + 0.04)
+
+		var xform := _resolve_behavior_preview_transform(desc)
+		var wire_col := Color(base_color.r, base_color.g, base_color.b, clampf(wire_alpha, 0.0, 1.0))
+		_append_preview_shape_lines(lines, shape, xform, wire_col)
+
+		var fill_mesh := _build_preview_fill_mesh(shape)
+		if fill_mesh != null and fill_alpha > 0.005:
+			var slot := _acquire_fill_slot(fill_slot_index)
+			fill_slot_index += 1
+			var inst: MeshInstance3D = slot.mesh_instance
+			var mat: StandardMaterial3D = slot.material
+			inst.mesh = fill_mesh
+			inst.global_transform = xform
+			mat.albedo_color = Color(base_color.r, base_color.g, base_color.b, clampf(fill_alpha, 0.0, 0.45))
+			inst.visible = true
+
+	for i in range(fill_slot_index, _overlay_fill_pool.size()):
+		var unused_inst: MeshInstance3D = _overlay_fill_pool[i].mesh_instance
+		if is_instance_valid(unused_inst):
+			unused_inst.visible = false
+
+	if lines.is_empty():
+		return
+	_overlay_wire_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	for seg in lines:
+		_overlay_wire_mesh.surface_set_color(seg[2])
+		_overlay_wire_mesh.surface_add_vertex(seg[0])
+		_overlay_wire_mesh.surface_set_color(seg[2])
+		_overlay_wire_mesh.surface_add_vertex(seg[1])
+	_overlay_wire_mesh.surface_end()
+
+
+func _collect_behavior_preview_entries() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if clip == null:
+		return result
+	var intervals: Variant = clip.get("intervals")
+	if intervals is Array:
+		for item in intervals:
+			if item == null or item.behavior == null:
+				continue
+			if not item.behavior.has_method("editor_preview_shapes"):
+				continue
+			var track_enabled: bool = clip.is_track_enabled(item.track) if clip.has_method("is_track_enabled") else true
+			var is_selected: bool = item == selected_behavior_item
+			var is_active: bool = track_enabled and frame >= float(item.start_frame) - 0.0001 and frame < float(item.end_frame) + 0.0001
+			if not is_active and not is_selected:
+				continue
+			var shapes: Variant = item.behavior.call("editor_preview_shapes")
+			if shapes is Array:
+				for desc in shapes:
+					if desc is Dictionary:
+						result.append({"desc": desc, "active": is_active, "selected": is_selected})
+	var events: Variant = clip.get("events")
+	if events is Array:
+		for ev in events:
+			if ev == null or ev.behavior == null:
+				continue
+			if not ev.behavior.has_method("editor_preview_shapes"):
+				continue
+			var track_enabled: bool = clip.is_track_enabled(ev.track) if clip.has_method("is_track_enabled") else true
+			var is_selected: bool = ev == selected_behavior_item
+			var is_active: bool = track_enabled and absf(frame - float(ev.frame)) <= 0.5
+			if not is_active and not is_selected:
+				continue
+			var shapes: Variant = ev.behavior.call("editor_preview_shapes")
+			if shapes is Array:
+				for desc in shapes:
+					if desc is Dictionary:
+						result.append({"desc": desc, "active": is_active, "selected": is_selected})
+	return result
+
+
+func _resolve_behavior_preview_transform(desc: Dictionary) -> Transform3D:
+	var anchor := StringName(desc.get("anchor", &"actor"))
+	var bone_name := StringName(desc.get("bone_name", &""))
+	var local_offset: Vector3 = desc.get("local_offset", Vector3.ZERO)
+	var rot_deg: Vector3 = desc.get("local_rotation_degrees", Vector3.ZERO)
+	var local_xform := Transform3D(
+		Basis.from_euler(Vector3(deg_to_rad(rot_deg.x), deg_to_rad(rot_deg.y), deg_to_rad(rot_deg.z))),
+		local_offset
+	)
+	var base_world := Transform3D(Basis(Vector3.UP, _last_root_motion_yaw), rig.global_position)
+	if anchor == &"bone" and not bone_name.is_empty():
+		var skel: Skeleton3D = rig.skeleton if is_instance_valid(rig) and is_instance_valid(rig.skeleton) else null
+		if skel != null and skel.is_inside_tree():
+			var idx := skel.find_bone(String(bone_name))
+			if idx >= 0:
+				var bone_xform := skel.global_transform * skel.get_bone_global_pose(idx)
+				base_world = Transform3D(bone_xform.basis.orthonormalized(), bone_xform.origin)
+	return base_world * local_xform
+
+
+func _acquire_fill_slot(index: int) -> Dictionary:
+	while _overlay_fill_pool.size() <= index:
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.cull_mode = BaseMaterial3D.CULL_BACK
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		var inst := MeshInstance3D.new()
+		inst.name = "Fill_%d" % _overlay_fill_pool.size()
+		inst.material_override = mat
+		inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		inst.visible = false
+		_overlay_fill_root.add_child(inst)
+		_overlay_fill_pool.append({"mesh_instance": inst, "material": mat})
+	return _overlay_fill_pool[index]
+
+
+static func _build_preview_fill_mesh(shape: Shape3D) -> Mesh:
+	if shape != null and shape.has_method("editor_preview_fill_mesh"):
+		var custom_mesh: Variant = shape.call("editor_preview_fill_mesh")
+		if custom_mesh is Mesh:
+			return custom_mesh as Mesh
+	if shape is BoxShape3D:
+		var m := BoxMesh.new()
+		m.size = (shape as BoxShape3D).size
+		return m
+	if shape is SphereShape3D:
+		var m := SphereMesh.new()
+		var r := (shape as SphereShape3D).radius
+		m.radius = r
+		m.height = r * 2.0
+		m.radial_segments = 20
+		m.rings = 10
+		return m
+	if shape is CapsuleShape3D:
+		var m := CapsuleMesh.new()
+		var cap := shape as CapsuleShape3D
+		m.radius = cap.radius
+		m.height = cap.height
+		m.radial_segments = 20
+		m.rings = 6
+		return m
+	if shape is CylinderShape3D:
+		var m := CylinderMesh.new()
+		var cyl := shape as CylinderShape3D
+		m.top_radius = cyl.radius
+		m.bottom_radius = cyl.radius
+		m.height = cyl.height
+		m.radial_segments = 20
+		return m
+	return null
+
+
+static func _append_preview_shape_lines(out: Array, shape: Shape3D, xform: Transform3D, color: Color) -> void:
+	var ortho := Transform3D(xform.basis.orthonormalized(), xform.origin)
+	if shape != null and shape.has_method("editor_preview_wireframe"):
+		var custom_verts: Variant = shape.call("editor_preview_wireframe")
+		if custom_verts is PackedVector3Array:
+			var arr := custom_verts as PackedVector3Array
+			for i in range(0, arr.size() - 1, 2):
+				out.append([ortho * arr[i], ortho * arr[i + 1], color])
+			return
+	if shape is BoxShape3D:
+		var h := (shape as BoxShape3D).size * 0.5
+		var c: Array[Vector3] = [
+			ortho * Vector3(-h.x, -h.y, -h.z), ortho * Vector3(h.x, -h.y, -h.z),
+			ortho * Vector3(h.x, -h.y, h.z), ortho * Vector3(-h.x, -h.y, h.z),
+			ortho * Vector3(-h.x, h.y, -h.z), ortho * Vector3(h.x, h.y, -h.z),
+			ortho * Vector3(h.x, h.y, h.z), ortho * Vector3(-h.x, h.y, h.z),
+		]
+		for edge in [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]]:
+			out.append([c[edge[0]], c[edge[1]], color])
+	elif shape is SphereShape3D:
+		var r := (shape as SphereShape3D).radius
+		_append_preview_circle(out, ortho, Vector3.ZERO, r, 0, color)
+		_append_preview_circle(out, ortho, Vector3.ZERO, r, 1, color)
+		_append_preview_circle(out, ortho, Vector3.ZERO, r, 2, color)
+	elif shape is CapsuleShape3D:
+		var cap := shape as CapsuleShape3D
+		var r := cap.radius
+		var hs := maxf(cap.height * 0.5 - r, 0.0)
+		_append_preview_circle(out, ortho, Vector3(0.0, hs, 0.0), r, 1, color)
+		_append_preview_circle(out, ortho, Vector3(0.0, -hs, 0.0), r, 1, color)
+		_append_preview_semicircle(out, ortho, Vector3(0.0, hs, 0.0), r, 0, true, color)
+		_append_preview_semicircle(out, ortho, Vector3(0.0, hs, 0.0), r, 2, true, color)
+		_append_preview_semicircle(out, ortho, Vector3(0.0, -hs, 0.0), r, 0, false, color)
+		_append_preview_semicircle(out, ortho, Vector3(0.0, -hs, 0.0), r, 2, false, color)
+		for dir in [Vector3(r, 0, 0), Vector3(-r, 0, 0), Vector3(0, 0, r), Vector3(0, 0, -r)]:
+			out.append([ortho * (dir + Vector3(0.0, -hs, 0.0)), ortho * (dir + Vector3(0.0, hs, 0.0)), color])
+	elif shape is CylinderShape3D:
+		var cyl := shape as CylinderShape3D
+		var r := cyl.radius
+		var hh := cyl.height * 0.5
+		_append_preview_circle(out, ortho, Vector3(0.0, hh, 0.0), r, 1, color)
+		_append_preview_circle(out, ortho, Vector3(0.0, -hh, 0.0), r, 1, color)
+		for dir in [Vector3(r, 0, 0), Vector3(-r, 0, 0), Vector3(0, 0, r), Vector3(0, 0, -r)]:
+			out.append([ortho * (dir + Vector3(0.0, -hh, 0.0)), ortho * (dir + Vector3(0.0, hh, 0.0)), color])
+
+
+static func _append_preview_circle(out: Array, ortho: Transform3D, center: Vector3, radius: float, axis: int, color: Color) -> void:
+	const SEGMENTS := 24
+	for i in range(SEGMENTS):
+		var a0 := TAU * float(i) / float(SEGMENTS)
+		var a1 := TAU * float(i + 1) / float(SEGMENTS)
+		out.append([ortho * (center + _preview_circle_pt(a0, radius, axis)), ortho * (center + _preview_circle_pt(a1, radius, axis)), color])
+
+
+static func _append_preview_semicircle(out: Array, ortho: Transform3D, center: Vector3, radius: float, axis: int, upper: bool, color: Color) -> void:
+	const SEGMENTS := 12
+	var start_a := 0.0 if upper else PI
+	for i in range(SEGMENTS):
+		var a0 := start_a + PI * float(i) / float(SEGMENTS)
+		var a1 := start_a + PI * float(i + 1) / float(SEGMENTS)
+		var p0 := Vector3(0.0, sin(a0) * radius, cos(a0) * radius) if axis == 0 else Vector3(cos(a0) * radius, sin(a0) * radius, 0.0)
+		var p1 := Vector3(0.0, sin(a1) * radius, cos(a1) * radius) if axis == 0 else Vector3(cos(a1) * radius, sin(a1) * radius, 0.0)
+		out.append([ortho * (center + p0), ortho * (center + p1), color])
+
+
+static func _preview_circle_pt(angle: float, radius: float, axis: int) -> Vector3:
+	var c := cos(angle) * radius
+	var s := sin(angle) * radius
+	match axis:
+		0: return Vector3(0.0, c, s)
+		1: return Vector3(c, 0.0, s)
+		_: return Vector3(c, s, 0.0)

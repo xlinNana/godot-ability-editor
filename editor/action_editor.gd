@@ -118,6 +118,15 @@ func _ready() -> void:
 	timeline.scrubbed.connect(func(frame: float) -> void:
 		preview.playing = false
 		preview.seek(frame))
+	timeline.item_selected.connect(func(item: Resource) -> void:
+		if is_instance_valid(preview) and preview.has_method("set_selected_behavior_item"):
+			preview.set_selected_behavior_item(item))
+	timeline.track_selected.connect(func(_index: int) -> void:
+		if is_instance_valid(preview) and preview.has_method("set_selected_behavior_item"):
+			preview.set_selected_behavior_item(null))
+	timeline.empty_clicked.connect(func() -> void:
+		if is_instance_valid(preview) and preview.has_method("set_selected_behavior_item"):
+			preview.set_selected_behavior_item(null))
 	preview.frame_changed.connect(func(frame: float) -> void:
 		timeline.playhead = frame
 		timeline.queue_redraw())

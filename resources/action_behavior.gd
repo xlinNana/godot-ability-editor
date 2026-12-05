@@ -41,3 +41,12 @@ static func behavior_display_name() -> String:
 ## Return false for frame-event-only behaviors that should not appear in interval pickers.
 static func supports_interval() -> bool:
 	return true
+
+
+## Optional editor-only 3D shape descriptors rendered in Timeline's AnimationPreview.
+## Pure visual presentation; never executes gameplay logic.
+## Each entry supports: shape (Shape3D), anchor (&"actor" | &"bone"), bone_name (StringName),
+## local_offset (Vector3), local_rotation_degrees (Vector3), color (Color),
+## wire_opacity (float), fill_opacity (float).
+func editor_preview_shapes() -> Array[Dictionary]:
+	return []
