@@ -3,18 +3,25 @@ extends Node3D
 ## Instanced only under a private SubViewport. Never saved into the game scene.
 
 const Palette = preload("res://addons/ability_editor/editor/timeline_theme.gd")
+@export var use_palette_background: bool = true
+@export var default_camera_direction := Vector3(1.0, 0.4, 1.4)
+@export var default_camera_distance_scale: float = 1.15
 var content_bounds := AABB()
 var has_bounds: bool = false
 @onready var camera: Camera3D = $Camera3D
 
 
 func _ready() -> void:
-	$WorldEnvironment.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	if get("use_palette_background") != false and has_node("WorldEnvironment") and $WorldEnvironment.environment != null:
+		$WorldEnvironment.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	apply_palette()
 
 
 func apply_palette() -> void:
-	$WorldEnvironment.environment.background_color = Palette.PREVIEW_BG
+	if get("use_palette_background") == false:
+		return
+	if has_node("WorldEnvironment") and $WorldEnvironment.environment != null:
+		$WorldEnvironment.environment.background_color = Palette.PREVIEW_BG
 
 
 func measure(subject: Node3D) -> bool:

@@ -11,6 +11,8 @@ var radius: float = 1.0
 var fly_speed: float = 2.0
 var user_adjusted: bool = false
 var capture_pointer: bool = true
+var default_direction := Vector3(1.0, 0.4, 1.4)
+var default_distance_scale: float = 1.15
 var _drag: Drag = Drag.NONE
 var _keys: Dictionary = {}
 var _previous_mouse_mode: int = Input.MOUSE_MODE_VISIBLE
@@ -36,18 +38,22 @@ func frame_bounds(bounds: AABB, reset_direction: bool = true) -> void:
 	pivot = bounds.get_center()
 	radius = maxf(bounds.size.length() * 0.5, 0.05)
 	fly_speed = maxf(radius * 2.0, 0.1)
-	var direction := Vector3(1.0, 0.4, 1.4).normalized()
+	var raw_direction: Variant = get("default_direction")
+	var base_direction: Vector3 = raw_direction if (raw_direction is Vector3 and (raw_direction as Vector3).length_squared() > 0.000001) else Vector3(1.0, 0.4, 1.4)
+	var direction := base_direction.normalized()
 	if not reset_direction and camera.global_position.distance_to(pivot) > 0.001:
 		direction = (camera.global_position - pivot).normalized()
 	var view_size := camera.get_viewport().get_visible_rect().size
 	var aspect := maxf(view_size.x / maxf(view_size.y, 1.0), 0.01)
 	var half_fov := deg_to_rad(camera.fov * 0.5)
 	if aspect < 1.0: half_fov = atan(tan(half_fov) * aspect)
-	var distance := radius * 1.15 / sin(half_fov)
+	var raw_scale: Variant = get("default_distance_scale")
+	var dist_scale: float = float(raw_scale) if (raw_scale is float or raw_scale is int) else 1.15
+	var distance := radius * maxf(dist_scale, 0.1) / sin(half_fov)
 	camera.global_position = pivot + direction * distance
 	camera.look_at(pivot, Vector3.UP)
 	camera.near = maxf(radius * 0.0005, 0.001)
-	camera.far = maxf(distance + radius * 8.0, 100.0)
+	camera.far = maxf(distance + radius * 12.0, 150.0)
 	user_adjusted = false
 
 

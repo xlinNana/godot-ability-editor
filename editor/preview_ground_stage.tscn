@@ -1,0 +1,82 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://addons/ability_editor/editor/preview_stage.gd" id="1_stage"]
+[ext_resource type="Shader" path="res://addons/ability_editor/editor/preview_ground.gdshader" id="2_ground_shader"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_ground"]
+sky_top_color = Color(0.32, 0.54, 0.84, 1)
+sky_horizon_color = Color(0.74, 0.84, 0.94, 1)
+ground_bottom_color = Color(0.42, 0.48, 0.56, 1)
+ground_horizon_color = Color(0.68, 0.77, 0.86, 1)
+sun_angle_max = 25.0
+sun_curve = 0.15
+
+[sub_resource type="Sky" id="Sky_ground"]
+sky_material = SubResource("ProceduralSkyMaterial_ground")
+
+[sub_resource type="Environment" id="Environment_ground"]
+resource_local_to_scene = true
+background_mode = 2
+sky = SubResource("Sky_ground")
+ambient_light_source = 3
+ambient_light_sky_contribution = 0.7
+ambient_light_energy = 0.65
+reflected_light_source = 2
+tonemap_mode = 2
+tonemap_white = 1.25
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_ground"]
+render_priority = 0
+shader = ExtResource("2_ground_shader")
+shader_parameter/checker_light = Color(0.65, 0.68, 0.71, 1)
+shader_parameter/checker_dark = Color(0.56, 0.59, 0.63, 1)
+shader_parameter/grid_minor_color = Color(0.43, 0.47, 0.52, 1)
+shader_parameter/grid_major_color = Color(0.32, 0.37, 0.43, 1)
+shader_parameter/border_color = Color(0.42, 0.46, 0.51, 1)
+shader_parameter/side_top_color = Color(0.44, 0.48, 0.53, 1)
+shader_parameter/side_bottom_color = Color(0.34, 0.38, 0.43, 1)
+shader_parameter/bottom_color = Color(0.32, 0.36, 0.41, 1)
+shader_parameter/marker_accent = Color(0.18, 0.5, 0.88, 1)
+shader_parameter/platform_half_size = 10.0
+shader_parameter/platform_half_height = 0.2
+shader_parameter/border_width = 0.16
+
+[sub_resource type="BoxMesh" id="BoxMesh_ground"]
+material = SubResource("ShaderMaterial_ground")
+size = Vector3(20, 0.4, 20)
+
+[node name="TimelineGroundPreviewStage" type="Node3D"]
+script = ExtResource("1_stage")
+use_palette_background = false
+default_camera_direction = Vector3(1.2, 0.52, -1.45)
+default_camera_distance_scale = 1.6
+
+[node name="Camera3D" type="Camera3D" parent="."]
+current = true
+fov = 38.0
+near = 0.02
+far = 200.0
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-48, -145, 0)
+light_color = Color(1, 0.97, 0.92, 1)
+light_energy = 1.05
+shadow_enabled = true
+shadow_bias = 0.03
+shadow_normal_bias = 1.2
+shadow_blur = 1.4
+directional_shadow_mode = 2
+directional_shadow_max_distance = 45.0
+
+[node name="FillLight" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-20, 35, 0)
+light_color = Color(0.76, 0.86, 1, 1)
+light_energy = 0.28
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_ground")
+
+[node name="GroundPlatform" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, 0)
+cast_shadow = 0
+mesh = SubResource("BoxMesh_ground")

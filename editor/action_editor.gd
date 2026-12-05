@@ -4,6 +4,7 @@ extends VBoxContainer
 
 const Timeline = preload("res://addons/ability_editor/editor/action_timeline.gd")
 const Preview = preload("res://addons/ability_editor/editor/animation_preview.gd")
+const GroundStageScene = preload("res://addons/ability_editor/editor/preview_ground_stage.tscn")
 const AnimationPicker = preload("res://addons/ability_editor/editor/animation_picker.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
 const ConfigDrawer = preload("res://addons/ability_editor/editor/config_drawer.gd")
@@ -96,6 +97,9 @@ func _ready() -> void:
 	_overlay_host.add_child(split)
 	split.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	preview = Preview.new()
+	preview.stage_scene = GroundStageScene
+	preview.show_root_motion_toggle = true
+	preview.root_motion_enabled = true
 	preview.minimum_view_size = Vector2(240, 140)
 	preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	split.add_child(preview)
@@ -322,12 +326,14 @@ func ensure_timeline_layout() -> void:
 	if not is_instance_valid(_timeline_scroll): _timeline_scroll = timeline.get_parent() as ScrollContainer
 	if not is_instance_valid(_split) or not is_instance_valid(_timeline_scroll): return
 	_track_area = _timeline_scroll.get_parent() as Control
+	if preview.has_method("configure_stage"):
+		preview.configure_stage(GroundStageScene, true, true)
 	preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	preview.size_flags_stretch_ratio = 2.0
+	preview.size_flags_stretch_ratio = 3.0
 	preview.minimum_view_size = Vector2(240, 140)
 	if is_instance_valid(preview._view): preview._view.custom_minimum_size = preview.minimum_view_size
 	_track_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_track_area.size_flags_stretch_ratio = 3.0
+	_track_area.size_flags_stretch_ratio = 2.0
 	_track_area.custom_minimum_size.y = 200
 	_timeline_scroll.custom_minimum_size.y = 160
 	timeline.size_flags_vertical = Control.SIZE_EXPAND_FILL
