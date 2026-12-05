@@ -29,6 +29,16 @@ const TYPES_BY_TRACK = {
 	],
 }
 
+const EXCLUDED_CUSTOM_BEHAVIOR_CLASSES: Array[StringName] = [
+	&"PXActionBehavior",
+	&"PXMovementPolicy",
+	&"PXSystemState",
+	&"PXActionTag",
+	&"PXBlueprintIntervalBehavior",
+	&"PXSendEvent",
+	&"PXCharacterEvent",
+]
+
 signal behavior_selected(behavior: Resource)
 ## The owning workbench routes nested resources into its own property window.
 var resource_inspection: Callable
@@ -54,6 +64,116 @@ func _notification(what: int) -> void:
 		dispose()
 
 
+static func available_types_for_track(kind: int) -> Array:
+	var result: Array = TYPES_BY_TRACK.get(kind, []).duplicate()
+	if kind != Track.Kind.BEHAVIOR:
+		return result
+	var custom_entries := _discover_custom_interval_behaviors()
+	for entry in custom_entries:
+		var duplicate_script := false
+		for existing in result:
+			if existing.script == entry.script:
+				duplicate_script = true
+				break
+		if not duplicate_script:
+			result.append(entry)
+	return result
+
+
+static func _discover_custom_interval_behaviors() -> Array:
+	var global_classes: Array[Dictionary] = ProjectSettings.get_global_class_list()
+	if global_classes.is_empty():
+		return []
+	var by_name: Dictionary = {}
+	for item in global_classes:
+		var cls_name := StringName(item.get("class", ""))
+		if not cls_name.is_empty():
+			by_name[cls_name] = item
+	var entries: Array = []
+	for item in global_classes:
+		var cls_name := StringName(item.get("class", ""))
+		if cls_name.is_empty() or cls_name in EXCLUDED_CUSTOM_BEHAVIOR_CLASSES:
+			continue
+		if not _inherits_action_behavior(cls_name, by_name):
+			continue
+		var path := String(item.get("path", ""))
+		if path.is_empty() or not ResourceLoader.exists(path):
+			continue
+		var loaded := ResourceLoader.load(path)
+		if not (loaded is Script):
+			continue
+		var script := loaded as Script
+		if not _script_supports_interval(script):
+			continue
+		var label := _script_display_name(script, String(cls_name))
+		var description := _script_brief_description(script, label)
+		entries.append({
+			"label": label,
+			"script": script,
+			"defaults": {},
+			"description": description,
+		})
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return String(a.get("label", "")) < String(b.get("label", ""))
+	)
+	return entries
+
+
+static func _inherits_action_behavior(cls_name: StringName, by_name: Dictionary) -> bool:
+	var current := cls_name
+	var guard := 0
+	while not current.is_empty() and guard < 32:
+		guard += 1
+		var info: Variant = by_name.get(current)
+		if not (info is Dictionary):
+			return false
+		var base := StringName((info as Dictionary).get("base", ""))
+		if base == &"PXActionBehavior":
+			return true
+		current = base
+	return false
+
+
+static func _script_supports_interval(script: Script) -> bool:
+	if script == null:
+		return false
+	if script.is_tool() and _script_has_method(script, &"supports_interval"):
+		var supported: Variant = script.call(&"supports_interval")
+		if supported is bool:
+			return supported
+	return true
+
+
+static func _script_display_name(script: Script, fallback: String) -> String:
+	if script != null and script.is_tool() and _script_has_method(script, &"behavior_display_name"):
+		var custom_name: Variant = script.call(&"behavior_display_name")
+		if custom_name is String and not String(custom_name).strip_edges().is_empty():
+			return String(custom_name).strip_edges()
+	return fallback
+
+
+static func _script_brief_description(script: Script, label: String) -> String:
+	if script != null and script.is_tool() and script.can_instantiate():
+		var sample: Variant = script.new()
+		if sample is Resource and sample.has_method(&"brief_description"):
+			var desc := String(sample.call(&"brief_description")).strip_edges()
+			if not desc.is_empty():
+				return desc
+	return "自定义区间行为「%s」，在区间起止帧内持续生效，结束或打断时自动清理。" % label
+
+
+static func _script_has_method(script: Script, method_name: StringName) -> bool:
+	var current := script
+	var guard := 0
+	while current != null and guard < 32:
+		guard += 1
+		for m in current.get_script_method_list():
+			if StringName(m.get("name", "")) == method_name:
+				return true
+		current = current.get_base_script()
+	return false
+
+
 static func behavior_name(behavior: Resource) -> String:
 	if behavior == null: return ""
 	if behavior is SystemState: return SystemState.state_name(behavior.state)
@@ -65,7 +185,8 @@ static func behavior_name(behavior: Resource) -> String:
 		for entry in TYPES_BY_TRACK[kind]:
 			if entry.script == script: return entry.label
 	var script_name := String(script.get_global_name())
-	return script.resource_path.get_file().get_basename() if script_name.is_empty() else script_name
+	var fallback := script.resource_path.get_file().get_basename() if script_name.is_empty() else script_name
+	return _script_display_name(script, fallback)
 
 
 static func behavior_description(behavior: Resource, track_kind: int = -1) -> String:
@@ -87,7 +208,7 @@ func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -
 	_disposed = false
 	_kind = kind
 	_behavior = behavior
-	var types: Array = TYPES_BY_TRACK.get(kind, [])
+	var types: Array = available_types_for_track(kind)
 	var script: Script = behavior.get_script() if behavior != null else null
 	var selected := -1
 	for index in range(types.size()):

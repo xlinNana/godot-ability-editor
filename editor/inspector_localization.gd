@@ -264,6 +264,10 @@ class ScopedDocumentProperty extends EditorProperty:
 			object_id_selected.emit(path, id))
 		call_deferred("update_property")
 
+	func _enter_tree() -> void:
+		draw_label = false
+		draw_background = false
+
 	func _update_property() -> void:
 		if not is_instance_valid(native_editor): return
 		var object := get_edited_object()
@@ -443,6 +447,185 @@ class IntervalPositionProperty extends EditorProperty:
 		_update_property()
 
 
+class CompactVector3Property extends EditorProperty:
+	var apply_edit: Callable
+	var scope_check: Callable
+	var edit_title: String = "修改向量"
+	var _spins: Array[SpinBox] = []
+	var _updating: bool = false
+	var _property_read_only: bool = false
+
+	func configure(step_value: float = 0.01, suffix_text: String = "") -> void:
+		var row := HBoxContainer.new()
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 6)
+		var axes := [
+			{"label": "X", "color": Color(0.92, 0.42, 0.46)},
+			{"label": "Y", "color": Color(0.55, 0.85, 0.48)},
+			{"label": "Z", "color": Color(0.42, 0.72, 0.96)},
+		]
+		for i in range(3):
+			var cell := HBoxContainer.new()
+			cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			cell.add_theme_constant_override("separation", 3)
+			var tag := Label.new()
+			tag.text = axes[i].label
+			tag.add_theme_color_override("font_color", axes[i].color)
+			tag.add_theme_font_size_override("font_size", 11)
+			tag.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			cell.add_child(tag)
+
+			var spin := SpinBox.new()
+			spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			spin.custom_minimum_size = Vector2(56.0, 24.0)
+			spin.step = step_value
+			spin.allow_greater = true
+			spin.allow_lesser = true
+			spin.select_all_on_focus = true
+			if not suffix_text.is_empty():
+				spin.suffix = suffix_text
+			var line_edit := spin.get_line_edit()
+			if line_edit != null:
+				line_edit.add_theme_font_size_override("font_size", 12)
+				add_focusable(line_edit)
+			spin.value_changed.connect(_on_axis_changed.bind(i))
+			cell.add_child(spin)
+			row.add_child(cell)
+			_spins.append(spin)
+		add_child(row)
+		set_bottom_editor(row)
+
+	func _update_property() -> void:
+		var object := get_edited_object()
+		if object == null or _spins.size() < 3: return
+		var raw: Variant = object.get(get_edited_property())
+		if not (raw is Vector3): return
+		var vec := raw as Vector3
+		_updating = true
+		_spins[0].set_value_no_signal(vec.x)
+		_spins[1].set_value_no_signal(vec.y)
+		_spins[2].set_value_no_signal(vec.z)
+		_updating = false
+
+	func _set_read_only(value: bool) -> void:
+		_property_read_only = value
+		for spin in _spins:
+			spin.editable = not value
+
+	func _on_axis_changed(_val: float, _axis: int) -> void:
+		if _updating or _property_read_only: return
+		var object := get_edited_object()
+		var prop := get_edited_property()
+		if object == null: return
+		var new_vec := Vector3(_spins[0].value, _spins[1].value, _spins[2].value)
+		var old_val: Variant = object.get(prop)
+		if old_val is Vector3 and (old_val as Vector3).is_equal_approx(new_vec):
+			return
+		if apply_edit.is_valid():
+			if scope_check.is_valid() and not scope_check.call(object): return
+			apply_edit.call(object, {prop: new_vec}, edit_title)
+			call_deferred("update_property")
+		else:
+			emit_changed(prop, new_vec)
+
+
+class PhysicsLayersDropdownProperty extends EditorProperty:
+	var apply_edit: Callable
+	var scope_check: Callable
+	var edit_title: String = "修改目标图层"
+	var layer_labels: Dictionary = {}
+	var _button := MenuButton.new()
+	var _layer_indices: Array[int] = []
+	var _property_read_only: bool = false
+
+	func _init() -> void:
+		_button.flat = false
+		_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		_button.clip_text = true
+		_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_button.custom_minimum_size = Vector2(0.0, 26.0)
+		var popup := _button.get_popup()
+		popup.hide_on_checkable_item_selection = false
+		popup.id_pressed.connect(_on_popup_id_pressed)
+		add_child(_button)
+		add_focusable(_button)
+
+	func _update_property() -> void:
+		var object := get_edited_object()
+		if object == null: return
+		var current_mask := int(object.get(get_edited_property()))
+		var popup := _button.get_popup()
+		popup.clear()
+		_layer_indices.clear()
+		var selected_short: PackedStringArray = []
+		var selected_full: PackedStringArray = []
+		for layer_num in range(1, 33):
+			var bit := 1 << (layer_num - 1)
+			var checked := (current_mask & bit) != 0
+			var project_name := String(ProjectSettings.get_setting("layer_names/3d_physics/layer_%d" % layer_num, "")).strip_edges()
+			var custom_entry: Variant = layer_labels.get(layer_num, "")
+			var display_full := ""
+			var display_short := ""
+			if custom_entry is Array and (custom_entry as Array).size() >= 2:
+				display_short = String((custom_entry as Array)[0])
+				display_full = String((custom_entry as Array)[1])
+			elif custom_entry is String and not String(custom_entry).is_empty():
+				display_short = String(custom_entry)
+				display_full = String(custom_entry)
+			elif not project_name.is_empty():
+				display_short = project_name
+				display_full = project_name
+			if display_full.is_empty() and not checked:
+				continue
+			if display_full.is_empty():
+				display_short = "层 %d" % layer_num
+				display_full = "未命名层 %d" % layer_num
+			var item_text := "%d · %s" % [layer_num, display_full]
+			popup.add_check_item(item_text, layer_num)
+			var idx := popup.get_item_index(layer_num)
+			popup.set_item_checked(idx, checked)
+			_layer_indices.append(layer_num)
+			if checked:
+				selected_short.append(display_short)
+				selected_full.append(item_text)
+		if not _layer_indices.is_empty():
+			popup.add_separator()
+			popup.add_item("清空全部选择", 0)
+		_button.text = "，".join(selected_short) + "  ▾" if not selected_short.is_empty() else "未选择图层  ▾"
+		_button.disabled = _property_read_only
+		if not selected_full.is_empty():
+			_button.tooltip_text = "已选图层：\n" + "\n".join(selected_full)
+		else:
+			_button.tooltip_text = "点击展开下拉列表多选物理图层。"
+
+	func _set_read_only(value: bool) -> void:
+		_property_read_only = value
+		_button.disabled = value
+
+	func _on_popup_id_pressed(id: int) -> void:
+		if _property_read_only: return
+		var object := get_edited_object()
+		var prop := get_edited_property()
+		if object == null: return
+		var current_mask := int(object.get(prop))
+		var next_mask := current_mask
+		if id == 0:
+			next_mask = 0
+		elif id >= 1 and id <= 32:
+			var bit := 1 << (id - 1)
+			next_mask = current_mask ^ bit
+		if next_mask == current_mask:
+			return
+		if apply_edit.is_valid():
+			if scope_check.is_valid() and not scope_check.call(object): return
+			apply_edit.call(object, {prop: next_mask}, edit_title)
+			call_deferred("update_property")
+		else:
+			emit_changed(prop, next_mask)
+			_update_property()
+
+
 func _document_action_for_interval(object: Object) -> ActionClip:
 	if not document_edit.is_valid() or not document_provider.is_valid(): return null
 	var definition: Resource = document_provider.call()
@@ -461,6 +644,18 @@ func _uses_tag_track(object: Object) -> bool:
 	return interval.track >= 0 and interval.track < tracks.size() and tracks[interval.track].kind == ActionTrack.Kind.TAG
 
 
+static func _script_has_static_method(script: Script, method_name: StringName) -> bool:
+	var current := script
+	var guard := 0
+	while current != null and guard < 32:
+		guard += 1
+		for m in current.get_script_method_list():
+			if StringName(m.get("name", "")) == method_name:
+				return true
+		current = current.get_base_script()
+	return false
+
+
 func schema_for(object: Object) -> Dictionary:
 	if object == null: return {}
 	if object is BlueprintBehavior:
@@ -472,6 +667,10 @@ func schema_for(object: Object) -> Dictionary:
 		if script.resource_path.begins_with(ROOT):
 			var relative := script.resource_path.trim_prefix(ROOT)
 			if SCHEMAS.has(relative): return SCHEMAS[relative]
+		if script.is_tool() and _script_has_static_method(script, &"inspector_localization_schema"):
+			var custom_schema: Variant = script.call(&"inspector_localization_schema")
+			if custom_schema is Dictionary and not (custom_schema as Dictionary).is_empty():
+				return custom_schema as Dictionary
 		script = script.get_base_script()
 	return {}
 
@@ -676,6 +875,29 @@ func _parse_property_scoped(object: Object, type: Variant.Type, name: String, hi
 		position_editor.apply_edit = document_edit
 		position_editor.tooltip_text = field[1] + "\n同一轨道的区间可以贴边，不能重叠。"
 		add_property_editor(name, position_editor, false, field[0])
+		return true
+	if type == TYPE_VECTOR3:
+		var vec_editor := CompactVector3Property.new()
+		var is_angle := name.contains("rotation") or name.contains("angle") or name.contains("degrees")
+		vec_editor.configure(0.5 if is_angle else 0.01, "°" if is_angle else "")
+		if scoped:
+			vec_editor.apply_edit = document_edit
+			vec_editor.scope_check = document_scope
+			vec_editor.edit_title = "修改" + field[0]
+		vec_editor.tooltip_text = "%s\n字段：%s" % [field[1], name] if not String(field[1]).is_empty() else "字段：%s" % name
+		add_property_editor(name, vec_editor, false, field[0])
+		return true
+	if type == TYPE_INT and hint_type == PROPERTY_HINT_LAYERS_3D_PHYSICS:
+		var layer_editor := PhysicsLayersDropdownProperty.new()
+		var labels: Variant = schema.get("layer_labels", {})
+		if labels is Dictionary:
+			layer_editor.layer_labels = labels as Dictionary
+		if scoped:
+			layer_editor.apply_edit = document_edit
+			layer_editor.scope_check = document_scope
+			layer_editor.edit_title = "修改" + field[0]
+		layer_editor.tooltip_text = "%s\n字段：%s" % [field[1], name] if not String(field[1]).is_empty() else "字段：%s" % name
+		add_property_editor(name, layer_editor, false, field[0])
 		return true
 	if field.size() > 2:
 		hint_type = PROPERTY_HINT_ENUM

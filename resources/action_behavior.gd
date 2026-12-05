@@ -31,3 +31,13 @@ func validate() -> PackedStringArray:
 
 func brief_description() -> String:
 	return ""
+
+
+## Optional editor display label for custom PXActionBehavior subclasses.
+static func behavior_display_name() -> String:
+	return ""
+
+
+## Return false for frame-event-only behaviors that should not appear in interval pickers.
+static func supports_interval() -> bool:
+	return true
