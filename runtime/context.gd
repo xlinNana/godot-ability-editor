@@ -29,6 +29,12 @@ var _has_action_playback: bool = false
 var _action_playback_progress: float = NAN
 var _action_playback_seconds: float = NAN
 var _action_playback_looping: bool = false
+var _has_pending_captured_velocity: bool = false
+var _pending_captured_velocity: Vector3 = Vector3.ZERO
+var _has_inherited_velocity: bool = false
+var _inherited_velocity: Vector3 = Vector3.ZERO
+var _inherited_velocity_execution_id: int = 0
+var _inherited_vertical_applied: bool = false
 var _sequence: int = 0
 var _next_execution: int = 0
 var _completed_execution_id: int = 0
@@ -51,7 +57,56 @@ func new_execution() -> int:
 	_next_execution += 1
 	active_execution_id = _next_execution
 	cancel_requested = false
+	promote_captured_animation_velocity(active_execution_id)
 	return active_execution_id
+
+
+func store_captured_animation_velocity(local_velocity: Vector3) -> void:
+	if not local_velocity.is_finite():
+		return
+	_has_pending_captured_velocity = true
+	_pending_captured_velocity = local_velocity
+
+
+func promote_captured_animation_velocity(execution_id: int = 0) -> void:
+	if _has_pending_captured_velocity:
+		_has_inherited_velocity = true
+		_inherited_velocity = _pending_captured_velocity
+		_inherited_velocity_execution_id = execution_id
+		_inherited_vertical_applied = false
+		_has_pending_captured_velocity = false
+		_pending_captured_velocity = Vector3.ZERO
+	else:
+		_has_inherited_velocity = false
+		_inherited_velocity = Vector3.ZERO
+		_inherited_velocity_execution_id = 0
+		_inherited_vertical_applied = false
+
+
+func clear_captured_animation_velocity() -> void:
+	_has_pending_captured_velocity = false
+	_pending_captured_velocity = Vector3.ZERO
+	_has_inherited_velocity = false
+	_inherited_velocity = Vector3.ZERO
+	_inherited_velocity_execution_id = 0
+	_inherited_vertical_applied = false
+
+
+func has_inherited_animation_velocity(execution_id: int = 0) -> bool:
+	if not _has_inherited_velocity:
+		return false
+	return execution_id == 0 or _inherited_velocity_execution_id == execution_id
+
+
+func get_inherited_animation_velocity(execution_id: int = 0) -> Vector3:
+	return _inherited_velocity if has_inherited_animation_velocity(execution_id) else Vector3.ZERO
+
+
+func consume_inherited_vertical_velocity(execution_id: int = 0) -> Dictionary:
+	if has_inherited_animation_velocity(execution_id) and not _inherited_vertical_applied:
+		_inherited_vertical_applied = true
+		return {"applied": true, "value": _inherited_velocity.y}
+	return {"applied": false, "value": 0.0}
 
 
 func complete_action(execution_id: int) -> void:
@@ -128,6 +183,7 @@ func reset_runtime() -> void:
 	clear_inputs()
 	clear_on_ground()
 	clear_action_playback()
+	clear_captured_animation_velocity()
 	_completed_execution_id = 0
 	active_execution_id = 0
 	cancel_requested = false

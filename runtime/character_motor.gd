@@ -17,6 +17,8 @@ var _input_world := Vector3.ZERO
 var _heading := Basis.IDENTITY
 var _motion := Vector3.ZERO
 var _gravity_velocity := 0.0
+var _has_pending_gravity_velocity := false
+var _pending_gravity_velocity := 0.0
 var _step_action_seconds := 0.0
 var _step_ignore_gravity_seconds := 0.0
 var _has_moved := false
@@ -72,6 +74,14 @@ func finish_step(delta: float) -> void:
 		_gravity_velocity = 0.0
 	elif body.is_on_ceiling() and _gravity_velocity > 0.0:
 		_gravity_velocity = 0.0
+	if _has_pending_gravity_velocity:
+		var next_grav := _pending_gravity_velocity
+		_has_pending_gravity_velocity = false
+		_pending_gravity_velocity = 0.0
+		if (body.is_on_floor() and next_grav < 0.0) or (body.is_on_ceiling() and next_grav > 0.0):
+			_gravity_velocity = 0.0
+		else:
+			_gravity_velocity = next_grav
 	_has_moved = true
 
 
@@ -86,6 +96,35 @@ func _step_gravity_ratio() -> float:
 func reset_ground_state() -> void:
 	_has_moved = false
 	_gravity_velocity = 0.0
+	_has_pending_gravity_velocity = false
+	_pending_gravity_velocity = 0.0
+
+
+func set_gravity_velocity(vertical_speed: float) -> void:
+	if not is_finite(vertical_speed):
+		return
+	if _step_action_seconds > 0.0:
+		_has_pending_gravity_velocity = true
+		_pending_gravity_velocity = vertical_speed
+	else:
+		_has_pending_gravity_velocity = false
+		_pending_gravity_velocity = 0.0
+		_gravity_velocity = vertical_speed
+
+
+func root_motion_to_local_displacement(motion_delta: Transform3D) -> Vector3:
+	if not is_instance_valid(body):
+		return Vector3.ZERO
+	var skel := _animation_skeleton()
+	var local_translation := motion_delta.origin
+	if skel != null:
+		local_translation *= skel.motion_scale
+	var world_translation: Vector3
+	if skel != null and skel.is_inside_tree():
+		world_translation = skel.global_basis * local_translation
+	else:
+		world_translation = body.global_basis * local_translation
+	return body.global_basis.orthonormalized().inverse() * world_translation
 
 
 func is_on_ground() -> bool:
@@ -239,6 +278,17 @@ func integrate_event_motion(token: int, action_seconds: float) -> void:
 				_motion += _input_world * policy.speed * policy.speed_multiplier * action_seconds
 		Policy.Mode.FORCED:
 			_motion += activation.forward * policy.forced_speed * action_seconds
+
+
+func integrate_additive_velocity(local_direction: Vector3, speed: float, action_seconds: float) -> void:
+	if not is_instance_valid(body):
+		return
+	if not local_direction.is_finite() or not is_finite(speed) or not is_finite(action_seconds):
+		return
+	if action_seconds <= 0.0 or is_zero_approx(speed) or local_direction.is_zero_approx():
+		return
+	var world_dir := body.global_basis.orthonormalized() * local_direction.normalized()
+	_motion += world_dir * speed * action_seconds
 
 
 func apply_default_facing() -> void:

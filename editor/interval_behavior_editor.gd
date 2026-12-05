@@ -4,6 +4,9 @@ extends VBoxContainer
 const Track = preload("res://addons/ability_editor/resources/action_track.gd")
 const Tag = preload("res://addons/ability_editor/resources/behaviors/action_tag.gd")
 const Movement = preload("res://addons/ability_editor/resources/behaviors/movement_policy.gd")
+const VelocityChange = preload("res://addons/ability_editor/resources/behaviors/velocity_change.gd")
+const CaptureAnimationVelocity = preload("res://addons/ability_editor/resources/behaviors/capture_animation_velocity.gd")
+const ApplyAnimationVelocity = preload("res://addons/ability_editor/resources/behaviors/apply_animation_velocity.gd")
 const Blueprint = preload("res://addons/ability_editor/blueprint/interval_behavior.gd")
 const TagBridge = preload("res://addons/ability_editor/editor/tag_bridge.gd")
 const SystemState = preload("res://addons/ability_editor/resources/behaviors/system_state.gd")
@@ -14,6 +17,12 @@ const TYPES_BY_TRACK = {
 	Track.Kind.BEHAVIOR: [
 		{"label": "角色运动策略", "script": Movement, "defaults": {},
 			"description": "按帧区间覆盖角色运动方式（事件输入移动、停止、强制位移或自定义 Root Motion）。"},
+		{"label": "改变移速", "script": VelocityChange, "defaults": {},
+			"description": "按帧区间沿角色局部 3D 方向每帧叠加移速，与 Root Motion 及运动策略直接向量叠加。"},
+		{"label": "捕获动画速度", "script": CaptureAnimationVelocity, "defaults": {},
+			"description": "采集区间内动画 Root Motion 位移换算的角色局部速度（最后一帧瞬时或区间平均），供紧接着的下一个动作继承。"},
+		{"label": "应用动画速度", "script": ApplyAnimationVelocity, "defaults": {},
+			"description": "继承上一个动作捕获的动画速度：水平分量区间内恒速跟随朝向，垂直分量首次进入时注入物理重力初速。"},
 	],
 	Track.Kind.STATE: [
 		{"label": "系统状态", "script": SystemState, "defaults": {},
@@ -32,6 +41,9 @@ const TYPES_BY_TRACK = {
 const EXCLUDED_CUSTOM_BEHAVIOR_CLASSES: Array[StringName] = [
 	&"PXActionBehavior",
 	&"PXMovementPolicy",
+	&"PXVelocityChange",
+	&"PXCaptureAnimationVelocity",
+	&"PXApplyAnimationVelocity",
 	&"PXSystemState",
 	&"PXActionTag",
 	&"PXBlueprintIntervalBehavior",
