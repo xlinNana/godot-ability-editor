@@ -15,6 +15,7 @@ var session: int = 0
 var trace_enabled: bool = false
 var _runner: Node
 var _programs: Dictionary = {}
+var _source_graphs: Dictionary = {}
 var _actions: Dictionary = {}
 var _role: RefCounted
 var _action: RefCounted
@@ -43,6 +44,7 @@ func configure(runner: Node, schema: Resource, graphs: Dictionary, registry: Ref
 			Log.error("BP", "Host", "BP_COMPILE_FAILED", last_error, {"graph_id": String(id)})
 			return false
 		_programs[id] = program
+		_source_graphs[id] = graphs[id].duplicate(true)
 		for name in program.events:
 			if _events.has(name) and _events[name] != program.events[name]:
 				last_error = "Conflicting event signature: " + String(name)
@@ -143,6 +145,117 @@ func active_actions() -> Array:
 
 func program_ids() -> Array:
 	return _programs.keys()
+
+func is_dispatching() -> bool:
+	return _dispatching
+
+func compile_candidate(graphs: Dictionary, new_schema: Resource = null, partial: bool = false) -> Dictionary:
+	if _runner == null:
+		return {"ok": false, "error": "Blueprint host is not configured"}
+	if _dispatching:
+		return {"ok": false, "error": "Blueprint host is currently dispatching"}
+	var candidate_fields: Dictionary = blackboard.fields()
+	if new_schema != null:
+		var schema_errors: PackedStringArray = new_schema.validate()
+		if not schema_errors.is_empty():
+			return {"ok": false, "error": "; ".join(schema_errors)}
+		candidate_fields = new_schema.fields.duplicate(true)
+	var merged_sources := {}
+	if partial:
+		for existing_id in _source_graphs:
+			merged_sources[existing_id] = _source_graphs[existing_id]
+	for id in graphs:
+		if graphs[id] == null: continue
+		merged_sources[id] = graphs[id]
+	var compiler := Compiler.new()
+	var next_programs := {}
+	var next_events := {}
+	for id in merged_sources:
+		var source_graph: Resource = merged_sources[id]
+		var program := compiler.compile(source_graph, candidate_fields, _actions)
+		if program.is_empty() or program.id != id:
+			return {"ok": false, "error": "Graph %s: %s" % [id, "; ".join(compiler.errors)]}
+		next_programs[id] = program
+		for name in program.events:
+			if next_events.has(name) and next_events[name] != program.events[name]:
+				return {"ok": false, "error": "Conflicting event signature: " + String(name)}
+			next_events[name] = program.events[name].duplicate()
+	var copied_sources := {}
+	for id in merged_sources:
+		copied_sources[id] = merged_sources[id].duplicate(true)
+	return {"ok": true, "error": "", "programs": next_programs, "events": next_events, "sources": copied_sources}
+
+func apply_compiled_reload(compiled: Dictionary, new_schema: Resource = null, role_id: StringName = &"", preserve_role_if_empty: bool = true) -> Dictionary:
+	if _runner == null or _dispatching:
+		return {"ok": false, "error": "Blueprint host is busy or not configured"}
+	if not bool(compiled.get("ok", false)):
+		return {"ok": false, "error": str(compiled.get("error", "Invalid compiled reload payload"))}
+	if new_schema != null:
+		var next_schema := new_schema.duplicate(true)
+		var params: Dictionary = _context.parameters if _context != null else {}
+		if not blackboard.migrate_schema(next_schema, params):
+			return {"ok": false, "error": blackboard.last_error}
+		_schema = next_schema
+	_programs = compiled.programs
+	_events = compiled.events
+	_source_graphs = compiled.sources
+	if _context != null:
+		blackboard.import_feedback(_context.parameters)
+		blackboard.publish(_context.parameters)
+	var effective_role_id := role_id
+	if effective_role_id.is_empty() and preserve_role_if_empty and _role != null:
+		effective_role_id = _role.identity.get("graph_id", &"")
+	if _role != null:
+		var current_role_id: StringName = _role.identity.get("graph_id", &"")
+		if effective_role_id == current_role_id and _programs.has(current_role_id):
+			_role.hot_swap_program(_programs[current_role_id], blackboard, _actions)
+		else:
+			var previous_role := _role
+			_role = null
+			if not _stopped:
+				_run(previous_role, "exit", {"reason": "hot_reload_removed"})
+			_remember_trace(previous_role)
+			previous_role.active = false
+	if _role == null and not _stopped and not effective_role_id.is_empty() and _programs.has(effective_role_id):
+		_role = _create(effective_role_id, 0)
+		if _role != null:
+			_run(_role, "enter")
+	if _action != null:
+		var act_gid: StringName = _action.identity.get("graph_id", &"")
+		if _programs.has(act_gid):
+			_action.hot_swap_program(_programs[act_gid], blackboard, _actions)
+		else:
+			_end_action("hot_reload_removed")
+	for token in _intervals.keys():
+		var inst: RefCounted = _intervals[token]
+		var iv_gid: StringName = inst.identity.get("graph_id", &"")
+		if _programs.has(iv_gid):
+			inst.hot_swap_program(_programs[iv_gid], blackboard, _actions)
+		else:
+			end_interval(token, &"hot_reload_removed")
+	var valid_queue: Array[Dictionary] = []
+	for queued in _queue:
+		var ev_name: String = str(queued.get("name", ""))
+		if not _events.has(ev_name): continue
+		var sig: Dictionary = _events[ev_name]
+		var payload: Dictionary = queued.get("payload", {})
+		if payload.size() != sig.size(): continue
+		var ok := true
+		for key in sig:
+			if not Types.matches(payload.get(key), sig[key]):
+				ok = false
+				break
+		if ok: valid_queue.append(queued)
+	_queue = valid_queue
+	if _context != null:
+		blackboard.publish(_context.parameters)
+	return {"ok": last_error.is_empty(), "error": last_error, "reloaded_graphs": _programs.size()}
+
+func hot_reload(graphs: Dictionary, new_schema: Resource = null, role_id: StringName = &"", partial: bool = false, preserve_role_if_empty: bool = true) -> Dictionary:
+	var compiled := compile_candidate(graphs, new_schema, partial)
+	if not bool(compiled.get("ok", false)):
+		return compiled
+	return apply_compiled_reload(compiled, new_schema, role_id, preserve_role_if_empty)
 
 func _action_receivers() -> Array:
 	var result: Array = _intervals.values()

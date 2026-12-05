@@ -21,6 +21,7 @@ const _SVGS := {
 	&"pin_exec_hollow": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><polygon points="1.5,1.5 6.8,1.5 10.5,6 6.8,10.5 1.5,10.5" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/></svg>',
 	&"pin_data": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="#ffffff" stroke="#141414" stroke-width="1.3"/></svg>',
 	&"pin_data_hollow": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="3.8" fill="none" stroke="#ffffff" stroke-width="2.0"/></svg>',
+	&"refresh": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/><path d="M13.5 2.5v3.3h-3.3" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 }
 
 static var _cache: Dictionary = {}

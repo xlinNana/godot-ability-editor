@@ -7,10 +7,13 @@ const DockManager = preload("res://addons/ability_editor/editor/dock/dock_manage
 const DockTree = preload("res://addons/ability_editor/editor/dock/dock_tree.gd")
 const DockHostWindow = preload("res://addons/ability_editor/editor/dock/dock_host_window.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
+const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
 const TagBridge = preload("res://addons/ability_editor/editor/tag_bridge.gd")
 const InputMapEditor = preload("res://addons/ability_editor/editor/input_map_editor.gd")
 const AnimationBlendEditor = preload("res://addons/ability_editor/editor/animation_blend_editor.gd")
 const EntityMonitor = preload("res://addons/ability_editor/blueprint/debug/entity_monitor_window.gd")
+const LiveCodec = preload("res://addons/ability_editor/blueprint/debug/live_reload_codec.gd")
+const BlueprintInterval = preload("res://addons/ability_editor/blueprint/interval_behavior.gd")
 const BlueprintView = preload("res://addons/ability_editor/blueprint/editor/document_view.gd")
 const Store = preload("res://addons/ability_editor/editor/document_store.gd")
 const PrefabBinding = preload("res://addons/ability_editor/editor/prefab_binding.gd")
@@ -54,6 +57,7 @@ var animation_blend_panel: Control
 var _tool_parking: Control
 var _save_button: Button
 var _save_all_button: Button
+var _reload_button: Button
 var _panels_menu: MenuButton
 # Keep existing editor integrations referring to the same unified main window.
 var fsm_window: Window:
@@ -68,6 +72,8 @@ var inspection_owner: Control
 var _syncing: bool = false
 var _close_dialog: ConfirmationDialog
 var _pending_close: String = ""
+var _reload_dialog: ConfirmationDialog
+var _pending_reload: String = ""
 var _save_dialog: EditorFileDialog
 var _pending_save: String = ""
 var _switch_scene_dialog: ConfirmationDialog
@@ -86,6 +92,14 @@ var _inspection_depth: int = 0
 var saving_prefab: bool = false
 var _runtime_snapshots: Array = []
 var _selected_runtime_actor: String = ""
+var live_reload_sender: Callable
+var live_session_checker: Callable
+var _live_push_timer: Timer
+var _pending_live_editors: Array[Control] = []
+var _pending_live_blend: Dictionary = {}
+var _live_seq: int = 0
+var _live_known_actor_ids: Dictionary = {}
+var _live_doc_owners: Dictionary = {}
 
 
 func _exit_tree() -> void:
@@ -105,8 +119,14 @@ func _exit_tree() -> void:
 	if is_instance_valid(animation_blend_panel) and animation_blend_panel.has_method("dispose"):
 		animation_blend_panel.dispose()
 
+	if is_instance_valid(_live_push_timer):
+		_live_push_timer.stop()
+	_pending_live_editors.clear()
+	_pending_live_blend.clear()
+	_live_doc_owners.clear()
+	_live_known_actor_ids.clear()
 	# Park dialogs off floating windows and clean up DockManager (which detaches live contents).
-	for dlg in [_close_dialog, _save_dialog, _switch_scene_dialog]:
+	for dlg in [_close_dialog, _reload_dialog, _save_dialog, _switch_scene_dialog]:
 		if is_instance_valid(dlg) and dlg.get_parent() != self:
 			dlg.reparent(self, false)
 
@@ -212,6 +232,23 @@ func _ready() -> void:
 			_close_record(_pending_close))
 	document_window.add_child(_close_dialog)
 
+	_reload_dialog = ConfirmationDialog.new()
+	_reload_dialog.theme = WorkspaceTheme.workspace()
+	_reload_dialog.title = "从磁盘重新加载文档"
+	_reload_dialog.get_ok_button().text = "放弃修改并重载"
+	_reload_dialog.get_ok_button().theme_type_variation = &"DangerButton"
+	_reload_dialog.get_cancel_button().theme_type_variation = &"ToolbarButton"
+	_reload_dialog.confirmed.connect(func() -> void:
+		var key := _pending_reload
+		_pending_reload = ""
+		_park_dialog(_reload_dialog)
+		if not key.is_empty():
+			reload_record_from_disk(key))
+	_reload_dialog.canceled.connect(func() -> void:
+		_pending_reload = ""
+		_park_dialog(_reload_dialog))
+	document_window.add_child(_reload_dialog)
+
 	if Engine.is_editor_hint():
 		_save_dialog = EditorFileDialog.new()
 		_save_dialog.access = EditorFileDialog.ACCESS_RESOURCES
@@ -282,6 +319,20 @@ func _setup_main_window_actions() -> void:
 	_save_all_button.pressed.connect(save_all)
 	main.add_left_action(_save_all_button)
 
+	_reload_button = Button.new()
+	_reload_button.name = "ReloadCurrentDocument"
+	_reload_button.icon = IconLibrary.texture(&"refresh", 14)
+	_reload_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_reload_button.custom_minimum_size = Vector2(28, 0)
+	_reload_button.tooltip_text = "从磁盘重新加载当前活动文档（同步外部对 FSM / 蓝图 / 预制体的修改）。"
+	_reload_button.theme_type_variation = &"ToolbarButton"
+	_reload_button.focus_mode = Control.FOCUS_NONE
+	_reload_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_reload_button.pressed.connect(func() -> void:
+		var key := current_document_key()
+		if not key.is_empty(): request_reload_record(key))
+	main.add_left_action(_reload_button)
+
 	_panels_menu = MenuButton.new()
 	_panels_menu.name = "PanelsMenuButton"
 	_panels_menu.text = "窗口 ▾"
@@ -335,6 +386,15 @@ func _sync_titlebar_actions() -> void:
 		_save_button.disabled = active_doc.is_empty() or not records.has(active_doc)
 	if is_instance_valid(_save_all_button):
 		_save_all_button.disabled = not has_docs
+	if is_instance_valid(_reload_button):
+		_reload_button.disabled = active_doc.is_empty() or not can_reload_record(active_doc)
+	for key in records:
+		var record: Dictionary = records[key]
+		var can_reload := can_reload_record(key)
+		if record.kind == "fsm" and is_instance_valid(record.owner) and record.owner.has_method("set_reload_enabled"):
+			record.owner.set_reload_enabled(can_reload)
+		elif record.kind == "blueprint" and is_instance_valid(record.view) and record.view.has_method("set_reload_enabled"):
+			record.view.set_reload_enabled(can_reload)
 
 
 func _editor_icon(icon_name: String) -> Texture2D:
@@ -1000,6 +1060,7 @@ func open_graph(resource: Resource, path: String = "", preferred_owner: Control 
 	var view := BlueprintView.new()
 	view.configure(editor, draft, path, standalone)
 	view.owner_fsm_requested.connect(show_fsm)
+	view.reload_requested.connect(func() -> void: request_reload_view(view))
 	view.runtime_actor_selected.connect(func(actor_key: String) -> void: runtime_actor_selected.emit(actor_key))
 	view.entity_monitor_requested.connect(func(actor_key: String) -> void: entity_monitor_requested.emit(actor_key))
 	records[key] = {"kind": "blueprint", "path": path, "root": draft, "owner": editor, "view": view,
@@ -1711,6 +1772,7 @@ func open_animation_blend_editor(context: Dictionary = {}) -> Control:
 		animation_blend_panel.dirty_changed.connect(func(dirty: bool) -> void:
 			if is_instance_valid(dock_manager) and dock_manager.has_tab(TAB_ANIMATION_BLEND):
 				dock_manager.set_tab_dirty(TAB_ANIMATION_BLEND, dirty))
+		animation_blend_panel.config_modified.connect(_on_animation_blend_modified)
 		animation_blend_panel.config_saved.connect(_on_animation_blend_saved)
 		_park_tool_control(animation_blend_panel)
 	dock_manager.open_tab_in_role_or_standalone({
@@ -1772,7 +1834,22 @@ func get_animation_blend_window() -> Window:
 	return dock_manager.get_window_for_tab(TAB_ANIMATION_BLEND)
 
 
+func _on_animation_blend_modified(config_path: String, is_global: bool, config: Resource) -> void:
+	if not _has_live_session() or config == null:
+		return
+	_pending_live_blend = {
+		"config_path": config_path,
+		"is_global": is_global,
+		"config": config,
+		"is_draft": true,
+	}
+	_arm_live_push_timer()
+
+
 func _on_animation_blend_saved(config_path: String, saved_config: Resource) -> void:
+	if _has_live_session() and saved_config != null:
+		var is_global := is_instance_valid(animation_blend_panel) and bool(animation_blend_panel.get("_is_global_mode"))
+		_push_blend_live_draft(config_path, is_global, saved_config, false)
 	if not config_path.is_empty():
 		var fkey := Store.file_key(config_path)
 		if store.resources.has(fkey):
@@ -2055,6 +2132,7 @@ func _editor_changed(editor: Control) -> void:
 	if _syncing: return
 	_intern_owner(editor)
 	_refresh_all()
+	_schedule_live_push_editor(editor)
 
 
 func _editor_saved(path: String, editor: Control) -> void:
@@ -2074,6 +2152,9 @@ func _editor_saved(path: String, editor: Control) -> void:
 			record.baseline = store.file_signature(record.root)
 			record.saved_copy = Copy.clone(record.root).draft if graph_path.is_empty() else null
 	_refresh_all()
+	if _has_live_session():
+		_pending_live_editors.erase(editor)
+		_push_editor_live_draft(editor, false)
 
 
 func _refresh_all() -> void:
@@ -2231,6 +2312,327 @@ func save_all() -> void:
 	if saving_prefab: return
 	for key in records.keys():
 		if records.has(key) and _record_dirty(records[key]) and not save_record(key): return
+
+
+func can_reload_record(key: String) -> bool:
+	if not records.has(key):
+		return false
+	var record: Dictionary = records[key]
+	if record.kind == "blueprint":
+		if not record.path.is_empty() and FileAccess.file_exists(record.path):
+			return true
+		var owner: Control = record.owner
+		if is_instance_valid(owner):
+			if owner.prefab_binding != null and not owner.prefab_binding.scene_path.is_empty() and FileAccess.file_exists(owner.prefab_binding.scene_path):
+				return true
+			if not owner.profile_path.is_empty() and FileAccess.file_exists(owner.profile_path):
+				return true
+		return false
+	if record.kind == "fsm":
+		if not record.path.is_empty() and FileAccess.file_exists(record.path):
+			return true
+		var owner: Control = record.owner
+		if is_instance_valid(owner):
+			if owner.prefab_binding != null and not owner.prefab_binding.scene_path.is_empty() and FileAccess.file_exists(owner.prefab_binding.scene_path):
+				return true
+			if owner.definition != null:
+				var fsm_path := store.path_for(owner.definition)
+				if not fsm_path.is_empty() and FileAccess.file_exists(fsm_path):
+					return true
+		return false
+	return false
+
+
+func request_reload_editor(editor: Control, force: bool = false) -> bool:
+	if not is_instance_valid(editor):
+		return false
+	for key in records:
+		if records[key].kind == "fsm" and records[key].owner == editor:
+			return request_reload_record(key, force)
+	return false
+
+
+func request_reload_view(view: Control, force: bool = false) -> bool:
+	if not is_instance_valid(view):
+		return false
+	for key in records:
+		if records[key].kind == "blueprint" and records[key].view == view:
+			return request_reload_record(key, force)
+	return false
+
+
+func request_reload_record(key: String, force: bool = false) -> bool:
+	if not records.has(key):
+		return false
+	var record: Dictionary = records[key]
+	if not can_reload_record(key):
+		_set_record_status(record, "当前文档尚未保存到磁盘，无法重新加载。", true)
+		return false
+	if not force and _record_dirty(record) and is_instance_valid(_reload_dialog) and not _is_automated_test():
+		if _reload_dialog.visible:
+			_reload_dialog.grab_focus()
+			return false
+		_pending_reload = key
+		_reload_dialog.dialog_text = "「%s」存在未保存的修改。\n从磁盘重新加载将放弃当前未保存改动并清空撤销历史，是否继续？" % _clean_label(record)
+		var host_win := dock_manager.get_window_for_tab(key) if is_instance_valid(dock_manager) else document_window
+		_reparent_dialog_to_window(_reload_dialog, host_win)
+		_reload_dialog.popup_centered()
+		return false
+	return reload_record_from_disk(key)
+
+
+func reload_record_from_disk(key: String) -> bool:
+	if not records.has(key) or not can_reload_record(key):
+		return false
+	var record: Dictionary = records[key]
+	var owner: Control = record.owner
+	var reloaded_names := PackedStringArray()
+	_park_property_panel(true)
+	_last_properties.erase(key)
+
+	if record.kind == "blueprint":
+		var view: Control = record.view
+		if is_instance_valid(view):
+			if view.has_method("close_config_drawer"):
+				view.close_config_drawer()
+			if is_instance_valid(view.editor):
+				view.editor.selected_id = ""
+			var focus_owner := view.get_viewport().gui_get_focus_owner() if view.get_viewport() != null else null
+			if is_instance_valid(focus_owner) and view.is_ancestor_of(focus_owner):
+				focus_owner.release_focus()
+		if not record.path.is_empty() and FileAccess.file_exists(record.path):
+			_refresh_disk_file_cache(record.path)
+			if store.path_for(record.root).is_empty():
+				var disk_bp := ResourceLoader.load(record.path, "", ResourceLoader.CACHE_MODE_IGNORE)
+				if disk_bp == null:
+					_set_record_status(record, "无法从磁盘读取蓝图文件：" + record.path.get_file(), true)
+					return false
+				store.revert(record.root, [], disk_bp)
+			else:
+				store.revert(record.root)
+			_clear_resource_history(record.root, owner)
+			record.erase("undo_actions")
+			record.baseline = store.file_signature(record.root)
+			reloaded_names.append(record.path.get_file())
+		else:
+			var disk_graph: Resource = _load_embedded_blueprint_from_disk(record)
+			if disk_graph == null:
+				_set_record_status(record, "未能在磁盘文件中找到对应蓝图，重载失败。", true)
+				return false
+			store.revert(record.root, [], disk_graph)
+			_clear_resource_history(record.root, owner)
+			record.erase("undo_actions")
+			record.baseline = store.file_signature(record.root)
+			record.saved_copy = Copy.clone(record.root).draft
+			var source_file: String = owner.prefab_binding.scene_path if is_instance_valid(owner) and owner.prefab_binding != null else owner.profile_path if is_instance_valid(owner) else ""
+			reloaded_names.append(source_file.get_file() if not source_file.is_empty() else _clean_label(record))
+	else:
+		if not is_instance_valid(owner):
+			return false
+		var prev_action_state_id: StringName = owner._action_state.id if owner._action_state != null else &""
+		var prev_blend_state_id: StringName = owner._blend_state.id if owner._blend_state != null else &""
+		owner._selected_state = null
+		owner._selected_transition = null
+		if owner.has_method("close_config_drawer"):
+			owner.close_config_drawer(false)
+			owner.close_config_drawer(true)
+		var ext_deps: Array[Resource] = _collect_reloadable_external_dependencies(record)
+		for dep in ext_deps:
+			var dep_path := store.path_for(dep)
+			if dep_path.is_empty() or not FileAccess.file_exists(dep_path):
+				continue
+			_refresh_disk_file_cache(dep_path)
+			store.revert(dep)
+			_clear_resource_history(dep, owner)
+			if not reloaded_names.has(dep_path.get_file()):
+				reloaded_names.append(dep_path.get_file())
+		if owner.prefab_binding != null:
+			var binding: RefCounted = owner.prefab_binding
+			binding.refresh_source_location()
+			var scene_path: String = binding.scene_path
+			if not scene_path.is_empty() and FileAccess.file_exists(scene_path):
+				_refresh_disk_file_cache(scene_path)
+				var disk_scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+				var disk_profile: Resource = PrefabBinding.packed_profile(disk_scene, binding.node_path) if disk_scene != null else null
+				if disk_profile is Profile:
+					_apply_disk_prefab_profile(owner, record, binding, disk_profile)
+					if not reloaded_names.has(scene_path.get_file()):
+						reloaded_names.append(scene_path.get_file())
+		elif not record.path.is_empty() and FileAccess.file_exists(record.path):
+			_refresh_disk_file_cache(record.path)
+			_revert_preserving_views(record.root, key)
+			_clear_resource_history(record.root, owner)
+			if owner.entity_profile != null and owner.entity_profile.fsm != null:
+				owner.definition = owner.entity_profile.fsm
+			record.baseline = store.file_signature(record.root)
+			record.saved_copy = Copy.clone(record.root).draft
+			if not reloaded_names.has(record.path.get_file()):
+				reloaded_names.append(record.path.get_file())
+		record.erase("undo_actions")
+		_intern_owner(owner)
+		if owner.definition != null:
+			owner._action_state = owner.definition.find_state(prev_action_state_id) if not prev_action_state_id.is_empty() else null
+			owner._blend_state = owner.definition.find_state(prev_blend_state_id) if not prev_blend_state_id.is_empty() else null
+		if is_instance_valid(owner.preview):
+			owner.preview.invalidate_animation_context()
+		if is_instance_valid(owner._blend_page):
+			owner._blend_page.preview.invalidate_animation_context()
+			owner._blend_page.refresh(true)
+
+	_invalidate_scope_cache()
+	_refresh_all()
+	if records.has(key) and is_instance_valid(owner):
+		inspect_resource(owner, record.root, record.root, false)
+	var summary := ", ".join(reloaded_names) if not reloaded_names.is_empty() else _clean_label(record)
+	_set_record_status(record, "已从磁盘重新加载：" + summary, false)
+	if _has_live_session() and is_instance_valid(owner):
+		_pending_live_editors.erase(owner)
+		_push_editor_live_draft(owner, editor_is_dirty(owner))
+	return true
+
+
+func _refresh_disk_file_cache(path: String) -> void:
+	if path.is_empty() or path.contains("::") or not FileAccess.file_exists(path):
+		return
+	if Engine.is_editor_hint():
+		var fs := EditorInterface.get_resource_filesystem()
+		if fs != null:
+			fs.update_file(path)
+	if path.get_extension().to_lower() in ["tres", "res"]:
+		ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+
+
+func _clear_resource_history(resource: Resource, owner: Control) -> void:
+	if resource == null or not is_instance_valid(owner):
+		return
+	var history := history_for(resource, owner)
+	if history != null:
+		history.clear_history()
+
+
+func _set_record_status(record: Dictionary, message: String, is_error: bool) -> void:
+	if record.kind == "blueprint":
+		if is_instance_valid(record.view) and record.view.has_method("set_status"):
+			record.view.set_status(message, is_error)
+	elif is_instance_valid(record.owner):
+		if is_instance_valid(record.owner._status):
+			record.owner._status.text = message
+		_sync_property_status(record.owner, is_error)
+
+
+func _is_dirty_in_other_blueprint_tab(resource: Resource, excluded_key: String) -> bool:
+	for other_key in records:
+		if other_key == excluded_key:
+			continue
+		var other: Dictionary = records[other_key]
+		if other.kind == "blueprint" and other.root == resource and _record_dirty(other):
+			return true
+	return false
+
+
+func _collect_reloadable_external_dependencies(record: Dictionary) -> Array[Resource]:
+	var result: Array[Resource] = []
+	var root: Resource = record.root
+	var excluded_key := ""
+	for k in records:
+		if records[k] == record:
+			excluded_key = k
+			break
+	for resource in store.paths.keys():
+		if resource == root:
+			continue
+		var dep_path: String = store.paths[resource]
+		if dep_path.is_empty() or dep_path.contains("::") or not Copy.editable_file(dep_path):
+			continue
+		if not Copy._references(root, resource, {}):
+			continue
+		if _is_dirty_in_other_blueprint_tab(resource, excluded_key):
+			continue
+		result.append(resource)
+	return result
+
+
+func _apply_disk_prefab_profile(owner: Control, record: Dictionary, binding: RefCounted, disk_profile: Resource) -> void:
+	var excluded_key := ""
+	for k in records:
+		if records[k] == record:
+			excluded_key = k
+			break
+	var retained: Array[Resource] = []
+	var retained_schema: Resource = null
+	for other_key in records:
+		if other_key == excluded_key:
+			continue
+		var other: Dictionary = records[other_key]
+		if other.kind != "blueprint":
+			continue
+		if store.path_for(other.root).is_empty() and Copy._references(owner.entity_profile, other.root, {}) and _record_dirty(other):
+			retained.append(other.root)
+		var other_schema: Resource = other.view.blackboard_panel.schema if is_instance_valid(other.view) and is_instance_valid(other.view.blackboard_panel) else null
+		if other_schema != null and store.path_for(other_schema).is_empty() and Copy._references(owner.entity_profile, other_schema, {}) and store.is_dirty(other_schema):
+			if not retained.has(other_schema):
+				retained.append(other_schema)
+			if owner.entity_profile.blackboard_schema == other_schema:
+				retained_schema = other_schema
+	binding.refresh_source_identity(disk_profile)
+	var copy := Copy.clone(disk_profile)
+	binding.restore_external_paths(disk_profile, copy.draft, copy.external)
+	var adopted := store.adopt(copy.draft, "", copy.external)
+	var next_profile: Resource = adopted.root
+	owner._external_paths.merge(adopted.external)
+	var existing_schema: Resource = owner.entity_profile.blackboard_schema
+	var next_schema: Resource = next_profile.blackboard_schema
+	if retained_schema != null:
+		next_profile.blackboard_schema = retained_schema
+	elif existing_schema != null and next_schema != null and store.path_for(existing_schema).is_empty() and store.path_for(next_schema).is_empty():
+		for property in next_schema.get_property_list():
+			if property.name != &"script" and (property.usage & PROPERTY_USAGE_STORAGE) != 0:
+				existing_schema.set(property.name, next_schema.get(property.name))
+		next_profile.blackboard_schema = existing_schema
+		_clear_memory_history(existing_schema)
+		if store.embedded_baselines.has(existing_schema):
+			store.embedded_sources[existing_schema] = store._saved_copy(existing_schema)
+			store.embedded_baselines[existing_schema] = store.file_signature(existing_schema)
+	if not retained.is_empty():
+		var replacements := {}
+		store._collect_retained(next_profile, retained, replacements, {})
+		next_profile = store._rewrite(next_profile, replacements, {})
+	var previous_fsm: Resource = owner.entity_profile.fsm
+	for property in next_profile.get_property_list():
+		if property.name != &"script" and (property.usage & PROPERTY_USAGE_STORAGE) != 0:
+			owner.entity_profile.set(property.name, next_profile.get(property.name))
+	if owner.entity_profile.fsm != null:
+		if previous_fsm != null and previous_fsm != owner.entity_profile.fsm and store.path_for(previous_fsm).is_empty():
+			_clear_memory_history(previous_fsm)
+		owner.definition = owner.entity_profile.fsm
+	_clear_memory_history(owner.entity_profile)
+	store.embedded_sources[owner.entity_profile] = store._saved_copy(owner.entity_profile)
+	store.embedded_baselines[owner.entity_profile] = store.file_signature(owner.entity_profile)
+	record.baseline = store.file_signature(owner.entity_profile)
+	record.saved_copy = Copy.clone(owner.entity_profile).draft
+	binding.accept_clean_source(disk_profile, true)
+
+
+func _load_embedded_blueprint_from_disk(record: Dictionary) -> Resource:
+	var owner: Control = record.owner
+	if not is_instance_valid(owner) or not (record.root is Graph):
+		return null
+	var target_id: StringName = record.root.graph_id
+	var disk_profile: Resource = null
+	if owner.prefab_binding != null:
+		var scene_path: String = owner.prefab_binding.scene_path
+		if not scene_path.is_empty() and FileAccess.file_exists(scene_path):
+			_refresh_disk_file_cache(scene_path)
+			var disk_scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+			disk_profile = PrefabBinding.packed_profile(disk_scene, owner.prefab_binding.node_path) if disk_scene != null else null
+	elif not owner.profile_path.is_empty() and FileAccess.file_exists(owner.profile_path):
+		_refresh_disk_file_cache(owner.profile_path)
+		disk_profile = ResourceLoader.load(owner.profile_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if disk_profile is Profile:
+		for candidate in disk_profile.blueprint_graphs():
+			if candidate is Graph and candidate.graph_id == target_id:
+				return candidate
+	return null
 
 
 func request_close(key: String) -> void:
@@ -2436,6 +2838,286 @@ func set_runtime_snapshots(actors: Array, selected_actor_key: String = "") -> vo
 	for record in records.values():
 		if record.kind == "blueprint" and is_instance_valid(record.view) and record.view.has_method("set_runtime_snapshots"):
 			record.view.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
+	_sync_live_drafts_for_new_actors(actors)
+
+
+func on_live_session_state_changed(active: bool) -> void:
+	if not active:
+		_live_known_actor_ids.clear()
+		_pending_live_editors.clear()
+		_pending_live_blend.clear()
+		if is_instance_valid(_live_push_timer):
+			_live_push_timer.stop()
+		for editor in owners:
+			_set_owner_live_status(editor, "", false, "")
+
+
+func on_live_reload_acknowledged(result: Dictionary) -> void:
+	var doc_key := String(result.get("doc_key", ""))
+	if doc_key.is_empty():
+		return
+	var ok := bool(result.get("ok", false))
+	var applied := int(result.get("applied_count", 0))
+	var reentered := int(result.get("reentered_count", 0))
+	var is_draft := bool(result.get("is_draft", true))
+	var errs: Array = result.get("errors", []) if result.get("errors") is Array else []
+	var owner_ref: Variant = _live_doc_owners.get(doc_key)
+	var editor: Control = owner_ref.get_ref() as Control if owner_ref is WeakRef else null
+	if not is_instance_valid(editor):
+		return
+	if not ok:
+		var reason := "; ".join(PackedStringArray(errs)) if not errs.is_empty() else "草稿校验未通过"
+		_set_owner_live_status(editor, "⚠ 草稿未同步", true, "草稿未通过校验（运行中保持上一有效版本）：\n%s" % reason)
+		return
+	if applied <= 0:
+		return
+	if is_draft:
+		var detail := "草稿已自动热更至 %d 个运行实例" % applied
+		if reentered > 0:
+			detail += "（%d 个已重载当前动作）" % reentered
+		detail += "\n满意后请按 Ctrl+S 校验并保存落盘。"
+		_set_owner_live_status(editor, "● 草稿已热更", false, detail)
+	else:
+		_set_owner_live_status(editor, "", false, "")
+
+
+func _has_live_session() -> bool:
+	if not live_reload_sender.is_valid():
+		return false
+	if live_session_checker.is_valid():
+		return bool(live_session_checker.call())
+	return not _runtime_snapshots.is_empty()
+
+
+func _ensure_live_push_timer() -> void:
+	if is_instance_valid(_live_push_timer):
+		return
+	_live_push_timer = Timer.new()
+	_live_push_timer.name = "LiveDraftPushTimer"
+	_live_push_timer.one_shot = true
+	_live_push_timer.wait_time = 0.2
+	_live_push_timer.timeout.connect(_flush_pending_live_pushes)
+	add_child(_live_push_timer)
+
+
+func _arm_live_push_timer() -> void:
+	_ensure_live_push_timer()
+	_live_push_timer.start(0.2)
+
+
+func _schedule_live_push_editor(editor: Control) -> void:
+	if not is_instance_valid(editor) or not _has_live_session():
+		return
+	if not _pending_live_editors.has(editor):
+		_pending_live_editors.append(editor)
+	_arm_live_push_timer()
+
+
+func _flush_pending_live_pushes() -> void:
+	if not _has_live_session():
+		_pending_live_editors.clear()
+		_pending_live_blend.clear()
+		return
+	var editors_to_push := _pending_live_editors.duplicate()
+	_pending_live_editors.clear()
+	for editor in editors_to_push:
+		if is_instance_valid(editor):
+			_push_editor_live_draft(editor, editor_is_dirty(editor))
+	if not _pending_live_blend.is_empty():
+		var b := _pending_live_blend.duplicate()
+		_pending_live_blend.clear()
+		var cfg := b.get("config") as Resource
+		if cfg != null:
+			_push_blend_live_draft(String(b.get("config_path", "")), bool(b.get("is_global", false)), cfg, bool(b.get("is_draft", true)))
+
+
+func _sync_live_drafts_for_new_actors(actors: Array) -> void:
+	if actors.is_empty():
+		if not _live_known_actor_ids.is_empty():
+			_live_known_actor_ids.clear()
+			for editor in owners:
+				_set_owner_live_status(editor, "", false, "")
+		return
+	var current_ids := {}
+	var has_new_actor := false
+	for actor in actors:
+		if not actor is Dictionary: continue
+		var key := String(actor.get("key", ""))
+		if key.is_empty(): continue
+		current_ids[key] = true
+		if not _live_known_actor_ids.has(key):
+			has_new_actor = true
+	_live_known_actor_ids = current_ids
+	if not has_new_actor or not _has_live_session():
+		return
+	for editor in owners:
+		if not is_instance_valid(editor): continue
+		if editor_is_dirty(editor):
+			_schedule_live_push_editor(editor)
+	if is_instance_valid(animation_blend_panel) and bool(animation_blend_panel.get("_dirty")):
+		var cfg := animation_blend_panel.get("_config") as Resource
+		if cfg != null:
+			_pending_live_blend = {
+				"config_path": String(animation_blend_panel.get("_config_path")),
+				"is_global": bool(animation_blend_panel.get("_is_global_mode")),
+				"config": cfg,
+				"is_draft": true,
+			}
+			_arm_live_push_timer()
+
+
+func _set_owner_live_status(editor: Control, text: String, is_error: bool, tooltip: String) -> void:
+	if not is_instance_valid(editor):
+		return
+	if editor.has_method("set_live_reload_status"):
+		editor.set_live_reload_status(text, is_error, tooltip)
+	for record in records.values():
+		if record.kind == "blueprint" and record.owner == editor and is_instance_valid(record.view) and record.view.has_method("set_live_reload_status"):
+			record.view.set_live_reload_status(text, is_error, tooltip)
+
+
+func _owner_live_doc_key(editor: Control) -> String:
+	return "owner:%d" % editor.get_instance_id()
+
+
+func _push_editor_live_draft(editor: Control, is_draft: bool) -> void:
+	if not is_instance_valid(editor) or not _has_live_session():
+		return
+	var doc_key := _owner_live_doc_key(editor)
+	_live_doc_owners[doc_key] = weakref(editor)
+	_live_seq += 1
+
+	# Standalone blueprint document (not attached to an open FSM owner)
+	if editor._editing_standalone and not editor._standalone_owned:
+		var graph: Resource = editor._standalone_graph
+		if graph == null or String(graph.graph_id).is_empty():
+			return
+		var match_info := {
+			"profile": editor.profile_path,
+			"graph_ids": [String(graph.graph_id)],
+			"graph_paths": [editor._standalone_path] if not editor._standalone_path.is_empty() else [],
+		}
+		var packet := {
+			"version": 1,
+			"seq": _live_seq,
+			"doc_key": doc_key,
+			"is_draft": is_draft,
+			"match": match_info,
+			"partial_graphs": true,
+			"graphs_data": [LiveCodec.serialize_graph(graph)],
+		}
+		var schema: Resource = editor._graph_schema() if editor.has_method("_graph_schema") else null
+		if schema != null:
+			var s_errs: PackedStringArray = schema.validate()
+			if not s_errs.is_empty():
+				_set_owner_live_status(editor, "⚠ 草稿未同步", true, "黑板草稿校验未通过：\n%s" % "; ".join(s_errs))
+				return
+			packet["schema_data"] = LiveCodec.serialize_schema(schema)
+		live_reload_sender.call(packet)
+		return
+
+	var fsm: Resource = editor.definition
+	if fsm == null:
+		return
+	var schema: Resource = editor.shared_schema() if editor.has_method("shared_schema") else null
+	var local_errors := PackedStringArray()
+	local_errors.append_array(fsm.validate())
+	if schema != null:
+		local_errors.append_array(schema.validate())
+		if not schema.fields.is_empty():
+			local_errors.append_array(fsm.validate_against_schema(schema.fields))
+			for st in fsm.states:
+				if st != null and st.blend_space != null:
+					local_errors.append_array(st.blend_space.validate_parameters(schema.fields))
+	if not local_errors.is_empty():
+		_set_owner_live_status(editor, "⚠ 草稿未同步", true, "草稿未通过校验（运行中保持上一有效版本）：\n%s" % "; ".join(local_errors))
+		return
+
+	var fsm_stage_path := LiveCodec.stage_resource(fsm, "fsm_%d" % _live_seq)
+	if fsm_stage_path.is_empty():
+		_set_owner_live_status(editor, "⚠ 草稿未同步", true, "无法写出 FSM 草稿临时文件")
+		return
+
+	var graphs_data: Array[Dictionary] = []
+	var seen_graph_ids := {}
+	var graph_ids: Array[String] = []
+	var graph_paths: Array[String] = []
+	var obj_bp: Resource = editor.object_blueprint() if editor.has_method("object_blueprint") else null
+	var has_obj_bp_id := false
+	var obj_bp_id := ""
+	if editor.entity_profile != null:
+		has_obj_bp_id = true
+		if obj_bp != null and not String(obj_bp.graph_id).is_empty():
+			obj_bp_id = String(obj_bp.graph_id)
+	var collect_graph := func(g: Resource) -> void:
+		if g == null or String(g.graph_id).is_empty():
+			return
+		var gid := String(g.graph_id)
+		if seen_graph_ids.has(gid):
+			return
+		seen_graph_ids[gid] = true
+		graphs_data.append(LiveCodec.serialize_graph(g))
+		graph_ids.append(gid)
+		var gp := store.path_for(g)
+		if gp.is_empty():
+			gp = g.resource_path
+		if not gp.is_empty():
+			graph_paths.append(gp)
+	if obj_bp != null:
+		collect_graph.call(obj_bp)
+	for st in fsm.states:
+		if st == null or st.action == null: continue
+		for iv in st.action.intervals:
+			if iv != null and iv.behavior is BlueprintInterval and iv.behavior.graph != null:
+				collect_graph.call(iv.behavior.graph)
+
+	var prefab_scene := ""
+	var scene_node := ""
+	if editor.prefab_binding != null:
+		prefab_scene = String(editor.prefab_binding.scene_path)
+		scene_node = String(editor.prefab_binding.node_path)
+	var match_info := {
+		"prefab_scene": prefab_scene,
+		"scene_node": scene_node,
+		"profile": editor.profile_path,
+		"fsm": editor.document_path,
+		"graph_ids": graph_ids,
+		"graph_paths": graph_paths,
+	}
+	var packet := {
+		"version": 1,
+		"seq": _live_seq,
+		"doc_key": doc_key,
+		"is_draft": is_draft,
+		"match": match_info,
+		"fsm_stage_path": fsm_stage_path,
+		"partial_graphs": false,
+		"graphs_data": graphs_data,
+		"has_object_blueprint_id": has_obj_bp_id,
+		"object_blueprint_id": obj_bp_id,
+	}
+	if schema != null:
+		packet["schema_data"] = LiveCodec.serialize_schema(schema)
+	live_reload_sender.call(packet)
+
+
+func _push_blend_live_draft(config_path: String, is_global: bool, config: Resource, is_draft: bool) -> void:
+	if config == null or not _has_live_session():
+		return
+	_live_seq += 1
+	var blend_stage := LiveCodec.stage_resource(config, "blend_%d" % _live_seq)
+	if blend_stage.is_empty():
+		return
+	var packet := {
+		"version": 1,
+		"seq": _live_seq,
+		"doc_key": "blend:%s" % ("global" if is_global else config_path),
+		"is_draft": is_draft,
+		"is_global_blend": is_global,
+		"blend_stage_path": blend_stage,
+		"match": {"blend_config": config_path} if not is_global else {},
+	}
+	live_reload_sender.call(packet)
 
 
 func select_runtime_actor(actor_key: String) -> void:

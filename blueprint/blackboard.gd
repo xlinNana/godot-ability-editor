@@ -16,6 +16,31 @@ func setup(schema: Resource) -> bool:
 	for key in _fields: _values[key] = _fields[key].default
 	return true
 
+
+func migrate_schema(schema: Resource, parameters: Dictionary = {}) -> bool:
+	last_error = ""
+	if schema == null or not schema.validate().is_empty():
+		last_error = "Invalid blackboard schema"
+		return false
+	var old_fields := _fields
+	var old_values := _values
+	var next_fields: Dictionary = schema.fields.duplicate(true)
+	var next_values := {}
+	for key in next_fields:
+		var field: Dictionary = next_fields[key]
+		if old_values.has(key) and Types.matches(old_values[key], field.type):
+			next_values[key] = old_values[key]
+		else:
+			next_values[key] = field.default
+	for old_key in old_fields:
+		if not next_fields.has(old_key):
+			parameters.erase(StringName(old_key))
+	_fields = next_fields
+	_values = next_values
+	if not parameters.is_empty() or not _values.is_empty():
+		publish(parameters)
+	return true
+
 func fields() -> Dictionary:
 	return _fields.duplicate(true)
 

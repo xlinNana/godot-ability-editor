@@ -34,6 +34,11 @@ static func reload_global_config() -> Config:
 	return global_config(true)
 
 
+static func set_global_config_override(config: Config) -> void:
+	_global_cache = config
+	_global_loaded = (config != null)
+
+
 static func ensure_global_config_file() -> Config:
 	var existing := global_config(true)
 	if existing != null:

@@ -6,9 +6,11 @@ extends VBoxContainer
 const GraphEditor = preload("res://addons/ability_editor/blueprint/editor/graph_editor.gd")
 const BlackboardPanel = preload("res://addons/ability_editor/blueprint/editor/blackboard_panel.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
+const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
 
 signal owner_fsm_requested(owner: Control)
 signal inspect_requested(resource: Resource)
+signal reload_requested
 signal runtime_actor_selected(actor_key: String)
 signal entity_monitor_requested(actor_key: String)
 
@@ -20,6 +22,7 @@ var blackboard_panel: Control
 ## The workspace reparents only the active blackboard into its shared sidebar.
 var blackboard_home: Control
 var _standalone: bool = false
+var _reload_button: Button
 var _status_bar: PanelContainer
 var _status: Label
 var _status_message: String = ""
@@ -30,6 +33,7 @@ var _debug_badge_pill: PanelContainer
 var _debug_badge: Label
 var _debug_instances: OptionButton
 var _debug_info_label: Label
+var _debug_live_label: Label
 var _debug_snapshots: Array = []
 var _debug_candidates: Array = []
 var _debug_selected_actor: String = ""
@@ -66,6 +70,18 @@ func _ready() -> void:
 	inspect_context.pressed.connect(func() -> void:
 		if is_instance_valid(owner_editor) and owner_editor.entity_profile != null: _inspect(owner_editor.entity_profile))
 	context_tools.add_child(inspect_context)
+
+	_reload_button = Button.new()
+	_reload_button.name = "ReloadBlueprintDocument"
+	_reload_button.icon = IconLibrary.texture(&"refresh", 14)
+	_reload_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_reload_button.custom_minimum_size = Vector2(28, 0)
+	_reload_button.theme_type_variation = &"ToolbarButton"
+	_reload_button.focus_mode = Control.FOCUS_NONE
+	_reload_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_reload_button.tooltip_text = "从磁盘重新加载当前蓝图文件（同步外部修改）。"
+	_reload_button.pressed.connect(func() -> void: reload_requested.emit())
+	context_tools.add_child(_reload_button)
 
 	context_tools.add_child(VSeparator.new())
 
@@ -234,6 +250,11 @@ func refresh_view() -> void:
 	queue_redraw()
 
 
+func set_reload_enabled(enabled: bool) -> void:
+	if is_instance_valid(_reload_button):
+		_reload_button.disabled = not enabled
+
+
 func set_status(message: String, is_error: bool = false) -> void:
 	_status_message = message
 	_status_is_error = is_error
@@ -359,6 +380,11 @@ func _build_runtime_debug_bar(parent: VBoxContainer) -> void:
 	_debug_info_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
 	row.add_child(_debug_info_label)
 
+	_debug_live_label = Label.new()
+	_debug_live_label.add_theme_font_size_override("font_size", 11)
+	_debug_live_label.hide()
+	row.add_child(_debug_live_label)
+
 	var monitor_btn := Button.new()
 	monitor_btn.text = "实体监控"
 	monitor_btn.theme_type_variation = &"ToolbarButton"
@@ -424,6 +450,20 @@ func select_runtime_actor(actor_key: String) -> void:
 				blackboard_panel.select_runtime_instance(actor_key)
 			_refresh_runtime_debug_overlay()
 			return
+
+
+func set_live_reload_status(text: String, is_error: bool = false, tooltip: String = "") -> void:
+	if not is_instance_valid(_debug_live_label):
+		return
+	if text.is_empty():
+		_debug_live_label.hide()
+		_debug_live_label.text = ""
+		_debug_live_label.tooltip_text = ""
+		return
+	_debug_live_label.text = text
+	_debug_live_label.tooltip_text = tooltip if not tooltip.is_empty() else text
+	_debug_live_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER if is_error else WorkspaceTheme.WARNING.lightened(0.2))
+	_debug_live_label.show()
 
 
 func _matches_runtime_actor(actor: Dictionary) -> bool:

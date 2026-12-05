@@ -9,6 +9,7 @@ const Config = preload("res://addons/ability_editor/resources/animation_blend_co
 const Resolver = preload("res://addons/ability_editor/resources/animation_blend_resolver.gd")
 
 signal config_saved(config_path: String, config: Config)
+signal config_modified(config_path: String, is_global: bool, config: Config)
 signal dirty_changed(dirty: bool)
 const Clip = preload("res://addons/ability_editor/resources/action_clip.gd")
 const Profile = preload("res://addons/ability_editor/resources/entity_profile.gd")
@@ -212,6 +213,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 	## blend tables (global default + per-character PXAnimationBlendConfig).
 
 	signal config_saved(config_path: String, config: Config)
+	signal config_modified(config_path: String, is_global: bool, config: Config)
 	signal dirty_changed(dirty: bool)
 
 	var external_shortcut_routing: bool = false
@@ -2952,6 +2954,8 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		if _config != null:
 			_config.emit_changed()
 		_set_dirty(true)
+		if _config != null:
+			config_modified.emit(_config_path, _is_global_mode, _config)
 
 	func _set_dirty(value: bool) -> void:
 		_dirty = value
@@ -2989,6 +2993,7 @@ func _ensure_panel() -> void:
 	panel.external_shortcut_routing = true
 	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	panel.config_saved.connect(func(p: String, c: Config) -> void: config_saved.emit(p, c))
+	panel.config_modified.connect(func(p: String, g: bool, c: Config) -> void: config_modified.emit(p, g, c))
 	panel.dirty_changed.connect(func(d: bool) -> void:
 		title = "动画融合配置 *" if d else "动画融合配置"
 		dirty_changed.emit(d))

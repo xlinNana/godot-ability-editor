@@ -73,7 +73,10 @@ func _enter_tree() -> void:
 	blackboard_debugger = preload("res://addons/ability_editor/blueprint/debug/editor_bridge.gd").new()
 	blackboard_debugger.snapshots_changed.connect(_runtime_snapshots_changed)
 	blackboard_debugger.selected_actor_changed.connect(_runtime_actor_changed)
+	blackboard_debugger.live_reload_acknowledged.connect(_on_live_reload_acknowledged)
+	blackboard_debugger.session_state_changed.connect(_on_live_session_state_changed)
 	add_debugger_plugin(blackboard_debugger)
+	_bind_workspace_live_bridge()
 	EditorInterface.get_inspector().property_edited.connect(_inspector_edited)
 	add_undo_redo_inspector_hook_callback(_track_interval_parameter_edit)
 	add_tool_menu_item("FSM / 蓝图编辑器", workspace.show_workspace)
@@ -114,13 +117,22 @@ func _ensure_project_settings() -> void:
 
 
 func _ensure_workspace() -> void:
-	if is_instance_valid(workspace): return
+	if is_instance_valid(workspace):
+		_bind_workspace_live_bridge()
+		return
 	workspace = DocumentWorkspace.new()
 	workspace.undo_manager = get_undo_redo()
 	workspace.runtime_actor_selected.connect(_on_editor_actor_selected)
 	workspace.entity_monitor_requested.connect(open_entity_monitor)
 	workspace.input_map_changed.connect(_notify_input_map_changed)
 	add_child(workspace)
+	_bind_workspace_live_bridge()
+
+
+func _bind_workspace_live_bridge() -> void:
+	if is_instance_valid(workspace) and blackboard_debugger != null:
+		workspace.live_reload_sender = Callable(blackboard_debugger, "send_live_reload")
+		workspace.live_session_checker = Callable(blackboard_debugger, "has_active_session")
 
 
 func open_entity_monitor(preferred_actor_key: String = "") -> void:
@@ -194,6 +206,7 @@ func _exit_tree() -> void:
 		EditorInterface.get_inspector().property_edited.disconnect(_inspector_edited)
 	remove_undo_redo_inspector_hook_callback(_track_interval_parameter_edit)
 	if blackboard_debugger != null:
+		blackboard_debugger.cleanup_staged_files()
 		remove_debugger_plugin(blackboard_debugger)
 		blackboard_debugger = null
 	if prefab_inspector != null:
@@ -309,6 +322,16 @@ func _runtime_actor_changed(actor_key: String) -> void:
 func _on_editor_actor_selected(actor_key: String) -> void:
 	if blackboard_debugger != null:
 		blackboard_debugger.select_actor(actor_key)
+
+
+func _on_live_reload_acknowledged(result: Dictionary) -> void:
+	if is_instance_valid(workspace) and workspace.has_method("on_live_reload_acknowledged"):
+		workspace.on_live_reload_acknowledged(result)
+
+
+func _on_live_session_state_changed(active: bool) -> void:
+	if is_instance_valid(workspace) and workspace.has_method("on_live_session_state_changed"):
+		workspace.on_live_session_state_changed(active)
 
 
 func _track_interval_parameter_edit(undo_redo: EditorUndoRedoManager, object: Object, property: String, value: Variant) -> void:

@@ -190,6 +190,114 @@ func stop(reason: StringName = &"stopped") -> void:
 		_finish_operation()
 
 
+func validate_hot_reload(definition: Definition) -> PackedStringArray:
+	var errors := PackedStringArray()
+	if definition == null:
+		errors.append("FSM definition is required")
+		return errors
+	errors.append_array(definition.validate())
+	if animation_adapter != null:
+		errors.append_array(animation_adapter.validate_definition(definition))
+	return errors
+
+
+func hot_reload_definition(definition: Definition) -> Dictionary:
+	if _busy or not running:
+		return {"ok": false, "error": "FSM is busy or not running", "reentered": false}
+	var errors := validate_hot_reload(definition)
+	if not errors.is_empty():
+		return {"ok": false, "error": "; ".join(errors), "reentered": false}
+	var next_def := definition.duplicate_deep(Resource.DEEP_DUPLICATE_ALL) as Definition
+	var next_states := {}
+	for state in next_def.states:
+		next_states[state.id] = state
+	var next_transitions: Array[Transition] = []
+	next_transitions.assign(next_def.transitions)
+	next_transitions.sort_custom(func(a: Transition, b: Transition) -> bool:
+		return a.priority > b.priority if a.priority != b.priority else String(a.id) < String(b.id))
+	var old_state: State = _states.get(current_state_id) as State
+	var new_state: State = next_states.get(current_state_id) as State
+	var target_id: StringName = current_state_id
+	var need_reenter := false
+	if new_state == null or new_state.kind in [State.Kind.ALIAS, State.Kind.CONDUIT]:
+		target_id = next_def.resolve_state(next_def.initial_state)
+		need_reenter = true
+	elif _state_action_signature(old_state) != _state_action_signature(new_state):
+		need_reenter = true
+	if not need_reenter:
+		_definition = next_def
+		_states = next_states
+		_transitions = next_transitions
+		if new_state != null and not _current_action_entry.is_empty():
+			_current_action_entry["state_name"] = _state_label(new_state, current_state_id)
+		Log.info("FSM", "FsmRunner", "FSM_HOT_RELOAD_SEAMLESS", "FSM hot-reloaded seamlessly without interrupting current state", {
+			"state": String(current_state_id),
+			"transitions": _transitions.size(),
+		})
+		return {"ok": true, "error": "", "reentered": false}
+	_busy = true
+	_pending.clear()
+	_exit(&"hot_reload")
+	if not _can_continue():
+		_finish_operation()
+		return {"ok": false, "error": last_error if not last_error.is_empty() else "FSM stopped during hot reload", "reentered": true}
+	_definition = next_def
+	_states = next_states
+	_transitions = next_transitions
+	_pending_entry_transition = &""
+	_pending_entry_info = {"from_state_name": "", "condition": "热更新重载"}
+	_enter(target_id)
+	_sync_animation()
+	_finish_operation()
+	Log.info("FSM", "FsmRunner", "FSM_HOT_RELOAD_REENTERED", "FSM hot-reloaded with state re-entry", {
+		"state": String(current_state_id),
+		"transitions": _transitions.size(),
+	})
+	return {"ok": running and last_error.is_empty(), "error": last_error, "reentered": true}
+
+
+static func _state_action_signature(state: State) -> String:
+	if state == null:
+		return ""
+	var payload := {
+		"kind": state.kind,
+		"action": _stored_runtime_value(state.action, {}),
+		"blend_space": _stored_runtime_value(state.blend_space, {}),
+	}
+	return var_to_str(payload).sha256_text()
+
+
+static func _stored_runtime_value(value: Variant, ancestors: Dictionary) -> Variant:
+	if value is PackedScene:
+		return {"scene": value.resource_path if not value.resource_path.is_empty() else str(value.get_instance_id())}
+	if value is Resource:
+		var res := value as Resource
+		var script: Script = res.get_script()
+		var script_path: String = script.resource_path if script != null else res.get_class()
+		if script_path.ends_with("/blueprint/graph_definition.gd"):
+			return {"blueprint_graph_id": String(res.get("graph_id"))}
+		if ancestors.has(res.get_instance_id()):
+			return "<cycle>"
+		var path := ancestors.duplicate()
+		path[res.get_instance_id()] = true
+		var result := {"script": script_path}
+		for property in res.get_property_list():
+			if (property.usage & PROPERTY_USAGE_STORAGE) != 0 and property.name != &"script":
+				result[property.name] = _stored_runtime_value(res.get(property.name), path)
+		return result
+	if value is Array:
+		var out: Array = []
+		for item in value:
+			out.append(_stored_runtime_value(item, ancestors))
+		return out
+	if value is Dictionary:
+		var out := {}
+		for key in value:
+			out[key] = _stored_runtime_value(value[key], ancestors)
+		return out
+	return value
+
+
 func send_event(name: StringName, payload: Dictionary = {}, execution_id: int = 0) -> bool:
 	return running and context.send_event(name, payload, execution_id)
 
@@ -578,9 +686,11 @@ func _enter(state_id: StringName) -> void:
 		_initial_pose_synced = false
 		if not started:
 			context.fail("Could not start action %s" % state.action.id)
-	elif animation_adapter != null:
-		_initial_pose_synced = false
-		animation_adapter.hold()
+	else:
+		context.promote_captured_animation_velocity(-1)
+		if animation_adapter != null:
+			_initial_pose_synced = false
+			animation_adapter.hold()
 
 
 func _exit(reason: StringName) -> void:

@@ -23,6 +23,7 @@ const BlendEditor = preload("res://addons/ability_editor/editor/blend_space_edit
 const BlendSpace = preload("res://addons/ability_editor/resources/blend_space_2d.gd")
 const TimelineWindow = preload("res://addons/ability_editor/editor/timeline_window.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
+const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
 const ConfigDrawer = preload("res://addons/ability_editor/editor/config_drawer.gd")
 const PropertyPanel = preload("res://addons/ability_editor/editor/property_panel.gd")
 const ActionTiming = preload("res://addons/ability_editor/editor/action_timing.gd")
@@ -65,6 +66,7 @@ var _context_point: Vector2
 var _context_state: StringName
 var _new_position: Vector2 = Vector2.INF
 var _document_toolbar: Control
+var _reload_button: Button
 var _toolbar_extra_box: HBoxContainer
 var _status_bar: PanelContainer
 var _inspecting_internal: bool = false
@@ -142,6 +144,7 @@ var _debug_instances: OptionButton
 var _debug_state_label: Label
 var _debug_progress: ProgressBar
 var _debug_transition_label: Label
+var _debug_live_label: Label
 var _debug_history_box: HBoxContainer
 var _debug_snapshots: Array = []
 var _debug_candidates: Array = []
@@ -173,6 +176,12 @@ func _ready() -> void:
 
 	_button(toolbar, "保存", save_document, &"TimelinePrimaryButton")
 	_button(toolbar, "校验", validate_document, &"ToolbarButton")
+	_reload_button = _button(toolbar, "", request_reload_from_disk, &"ToolbarButton")
+	_reload_button.name = "ReloadFsmDocument"
+	_reload_button.icon = IconLibrary.texture(&"refresh", 14)
+	_reload_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_reload_button.custom_minimum_size = Vector2(28, 0)
+	_reload_button.tooltip_text = "从磁盘重新加载当前 FSM 及关联文件（同步外部修改）。"
 	toolbar.add_child(VSeparator.new())
 	_button(toolbar, "对象配置…", _choose_entity_profile, &"ToolbarButton")
 	_button(toolbar, "配置属性", func() -> void:
@@ -343,6 +352,29 @@ func document_root() -> Resource:
 
 func document_file() -> String:
 	return prefab_binding.scene_path if prefab_binding != null else profile_path if entity_profile != null else document_path
+
+
+func set_reload_enabled(enabled: bool) -> void:
+	if is_instance_valid(_reload_button):
+		_reload_button.disabled = not enabled
+
+
+func request_reload_from_disk() -> void:
+	if is_instance_valid(document_host) and document_host.has_method("request_reload_editor"):
+		document_host.request_reload_editor(self)
+		return
+	var path := document_file()
+	if path.is_empty() or not FileAccess.file_exists(path):
+		if is_instance_valid(_status):
+			_status.text = "当前文档尚未保存到磁盘，无法重新加载。"
+		return
+	var loaded := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+	if loaded is Profile:
+		_set_entity_document(loaded, path)
+	elif loaded is Definition:
+		_set_document(loaded, path)
+	if is_instance_valid(_status):
+		_status.text = "已从磁盘重新加载：" + path.get_file()
 
 
 func shared_schema() -> Resource:
@@ -3007,6 +3039,11 @@ func _build_runtime_debug_bar(parent: VBoxContainer) -> void:
 	_debug_transition_label.add_theme_font_size_override("font_size", 12)
 	top_row.add_child(_debug_transition_label)
 
+	_debug_live_label = Label.new()
+	_debug_live_label.add_theme_font_size_override("font_size", 11)
+	_debug_live_label.hide()
+	top_row.add_child(_debug_live_label)
+
 	var monitor_btn := Button.new()
 	monitor_btn.text = "实体监控"
 	monitor_btn.theme_type_variation = &"ToolbarButton"
@@ -3084,6 +3121,20 @@ func select_runtime_actor(actor_key: String) -> void:
 				blackboard_panel.select_runtime_instance(actor_key)
 			_refresh_runtime_debug_overlay()
 			return
+
+
+func set_live_reload_status(text: String, is_error: bool = false, tooltip: String = "") -> void:
+	if not is_instance_valid(_debug_live_label):
+		return
+	if text.is_empty():
+		_debug_live_label.hide()
+		_debug_live_label.text = ""
+		_debug_live_label.tooltip_text = ""
+		return
+	_debug_live_label.text = text
+	_debug_live_label.tooltip_text = tooltip if not tooltip.is_empty() else text
+	_debug_live_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER if is_error else WorkspaceTheme.WARNING.lightened(0.2))
+	_debug_live_label.show()
 
 
 func _matches_runtime_actor(actor: Dictionary) -> bool:

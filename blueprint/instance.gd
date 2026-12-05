@@ -30,6 +30,28 @@ func setup(program: Dictionary, board: RefCounted, actions: Dictionary, info: Di
 	active = true
 	last_error = ""
 
+func hot_swap_program(program: Dictionary, board: RefCounted = null, actions: Dictionary = {}) -> bool:
+	if _busy or not active: return false
+	if program.is_empty(): return false
+	var old_vars := _variables
+	_program = program.duplicate(true)
+	if board != null:
+		_board = board
+	if not actions.is_empty():
+		_actions = actions.duplicate(true)
+	var next_vars := {}
+	for key in _program.variables:
+		var decl: Dictionary = _program.variables[key]
+		if old_vars.has(key) and Types.matches(old_vars[key], decl.type):
+			next_vars[key] = old_vars[key]
+		else:
+			next_vars[key] = decl.default
+	_variables = next_vars
+	_trace = {"graph_id": String(_program.get("id", "")), "last_event": "", "last_exec_msec": 0,
+		"last_node_id": "", "exec_seq": _trace_seq, "nodes": {}, "flow_edges": {}, "data_edges": {}}
+	last_error = ""
+	return true
+
 func variables() -> Dictionary:
 	return _variables.duplicate(true)
 

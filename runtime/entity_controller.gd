@@ -10,6 +10,8 @@ const Host = preload("res://addons/ability_editor/blueprint/host.gd")
 const Registry = preload("res://addons/ability_editor/blueprint/registry.gd")
 const Types = preload("res://addons/ability_editor/blueprint/types.gd")
 const AnimationAdapter = preload("res://addons/ability_editor/runtime/skeleton_animation_adapter.gd")
+const BlueprintInterval = preload("res://addons/ability_editor/blueprint/interval_behavior.gd")
+const BlendResolver = preload("res://addons/ability_editor/resources/animation_blend_resolver.gd")
 const Log = preload("res://addons/ability_editor/core/px_log.gd")
 
 signal context_created(entity_context: RefCounted)
@@ -41,6 +43,7 @@ var _inside_runner: bool = false
 var _stop_requested: bool = false
 var _requested_reason: StringName = &"stopped"
 var _reporting_error: bool = false
+var _pending_hot_reload: Dictionary = {}
 
 
 func _ready() -> void:
@@ -144,13 +147,180 @@ func _register_builtin_animation_actions(adapter: AnimationAdapter) -> void:
 
 
 func validate_feedback() -> String:
-	if entity_profile == null or entity_profile.blackboard_schema == null: return ""
+	return _validate_feedback_for_schema(entity_profile.blackboard_schema if entity_profile != null else null)
+
+
+func _validate_feedback_for_schema(schema: Resource) -> String:
+	if schema == null: return ""
 	for key in _feedback_types:
-		if not entity_profile.blackboard_schema.fields.has(key): continue
-		var field: Variant = entity_profile.blackboard_schema.fields[key]
+		if not schema.fields.has(key): continue
+		var field: Variant = schema.fields[key]
 		if not field is Dictionary or field.get("type") != _feedback_types[key] or field.get("writable", true) != false:
 			return "Entity feedback field must preserve its type and be read-only: " + String(key)
 	return ""
+
+
+func can_apply_hot_reload_now() -> bool:
+	if not _initialized or fsm == null or not fsm.running:
+		return false
+	if not _operation.is_empty() or fsm.is_executing():
+		return false
+	if blueprint_host != null and blueprint_host.is_dispatching():
+		return false
+	return true
+
+
+func queue_hot_reload(payload: Dictionary) -> Dictionary:
+	if can_apply_hot_reload_now():
+		var res := apply_hot_reload(payload)
+		var cb: Variant = payload.get("on_complete")
+		if cb is Callable and (cb as Callable).is_valid():
+			(cb as Callable).call(res)
+		return res
+	if not _initialized or fsm == null or not fsm.running:
+		var err := {"ok": false, "error": "Entity controller is not running", "reentered": false, "reloaded_graphs": 0}
+		var cb: Variant = payload.get("on_complete")
+		if cb is Callable and (cb as Callable).is_valid():
+			(cb as Callable).call(err)
+		return err
+	_pending_hot_reload = payload.duplicate(false)
+	return {"ok": true, "deferred": true, "error": "", "reentered": false, "reloaded_graphs": 0}
+
+
+func apply_hot_reload(payload: Dictionary) -> Dictionary:
+	if not can_apply_hot_reload_now():
+		return {"ok": false, "error": "Entity controller is busy or not running", "reentered": false, "reloaded_graphs": 0}
+	var new_fsm: Resource = payload.get("fsm") as Resource
+	var new_schema: Resource = payload.get("blackboard_schema") as Resource
+	var raw_graphs: Variant = payload.get("graphs", {})
+	var partial_graphs: bool = bool(payload.get("partial_graphs", false))
+	var has_object_bp_override: bool = payload.has("object_blueprint_id")
+	var new_object_bp_id: StringName = StringName(payload.get("object_blueprint_id", &""))
+	var new_blend_config: Resource = payload.get("blend_config") as Resource
+	var reload_global_blend: bool = bool(payload.get("reload_global_blend", false))
+
+	var effective_fsm: Resource = new_fsm if new_fsm != null else (_profile.fsm if _profile != null else null)
+	var effective_schema: Resource = new_schema if new_schema != null else (_profile.blackboard_schema if _profile != null else null)
+	var candidate_fields: Dictionary = effective_schema.fields if effective_schema != null else {}
+
+	# 1. Validate schema and feedback contract
+	if new_schema != null:
+		var schema_errors: PackedStringArray = new_schema.validate()
+		if not schema_errors.is_empty():
+			return {"ok": false, "error": "; ".join(schema_errors), "reentered": false, "reloaded_graphs": 0}
+		var fb_err := _validate_feedback_for_schema(new_schema)
+		if not fb_err.is_empty():
+			return {"ok": false, "error": fb_err, "reentered": false, "reloaded_graphs": 0}
+
+	# 2. Validate FSM against schema & animation adapter
+	if effective_fsm != null and (new_fsm != null or new_schema != null):
+		var fsm_errors: PackedStringArray = fsm.validate_hot_reload(effective_fsm)
+		if not candidate_fields.is_empty():
+			fsm_errors.append_array(effective_fsm.validate_against_schema(candidate_fields))
+		for state in effective_fsm.states:
+			if state != null and state.blend_space != null:
+				fsm_errors.append_array(state.blend_space.validate_parameters(candidate_fields))
+		if not fsm_errors.is_empty():
+			return {"ok": false, "error": "; ".join(fsm_errors), "reentered": false, "reloaded_graphs": 0}
+
+	# 3. Collect and pre-compile candidate blueprint graphs atomically
+	var candidate_graphs := {}
+	if not partial_graphs:
+		if not has_object_bp_override and _profile != null and _profile.object_blueprint != null and not _profile.object_blueprint.graph_id.is_empty():
+			candidate_graphs[_profile.object_blueprint.graph_id] = _profile.object_blueprint
+		if new_fsm != null:
+			for state in new_fsm.states:
+				if state == null or state.action == null: continue
+				for interval in state.action.intervals:
+					if interval != null and interval.behavior is BlueprintInterval and interval.behavior.graph != null:
+						var g: Resource = interval.behavior.graph
+						if not g.graph_id.is_empty():
+							candidate_graphs[g.graph_id] = g
+		elif _profile != null and _profile.fsm != null:
+			for state in _profile.fsm.states:
+				if state == null or state.action == null: continue
+				for interval in state.action.intervals:
+					if interval != null and interval.behavior is BlueprintInterval and interval.behavior.graph != null:
+						var g: Resource = interval.behavior.graph
+						if not g.graph_id.is_empty():
+							candidate_graphs[g.graph_id] = g
+	if raw_graphs is Dictionary:
+		for gid_key in raw_graphs:
+			var g: Resource = raw_graphs[gid_key] as Resource
+			if g != null and not g.graph_id.is_empty():
+				candidate_graphs[g.graph_id] = g
+	elif raw_graphs is Array:
+		for g_item in raw_graphs:
+			var g: Resource = g_item as Resource
+			if g != null and not g.graph_id.is_empty():
+				candidate_graphs[g.graph_id] = g
+
+	var need_bp_update: bool = new_schema != null or not candidate_graphs.is_empty() or has_object_bp_override
+	var compiled_bp := {}
+	var created_new_host := false
+	var candidate_host: RefCounted = null
+	if need_bp_update:
+		if effective_schema == null:
+			return {"ok": false, "error": "Blueprint bindings require the entity's shared blackboard schema", "reentered": false, "reloaded_graphs": 0}
+		if blueprint_host != null:
+			compiled_bp = blueprint_host.compile_candidate(candidate_graphs, new_schema, partial_graphs)
+			if not bool(compiled_bp.get("ok", false)):
+				return {"ok": false, "error": str(compiled_bp.get("error", "Blueprint compile failed")), "reentered": false, "reloaded_graphs": 0}
+		else:
+			candidate_host = Host.new()
+			if not candidate_host.configure(fsm, effective_schema, candidate_graphs, _registry):
+				return {"ok": false, "error": candidate_host.last_error, "reentered": false, "reloaded_graphs": 0}
+			created_new_host = true
+
+	# 4. Commit atomically: blend config -> blueprint/blackboard -> FSM
+	if reload_global_blend:
+		BlendResolver.reload_global_config()
+	if new_blend_config != null and fsm.animation_adapter != null and fsm.animation_adapter.has_method("set_blend_config"):
+		fsm.animation_adapter.set_blend_config(new_blend_config.duplicate_deep(Resource.DEEP_DUPLICATE_ALL))
+
+	var reloaded_graphs := 0
+	if need_bp_update:
+		if created_new_host:
+			blueprint_host = candidate_host
+			var role_to_start := new_object_bp_id if has_object_bp_override else (&"" if _profile == null or _profile.object_blueprint == null else _profile.object_blueprint.graph_id)
+			if not blueprint_host.start(role_to_start, context):
+				var msg: String = blueprint_host.last_error
+				blueprint_host.stop("hot_reload_failed")
+				blueprint_host = null
+				return {"ok": false, "error": msg, "reentered": false, "reloaded_graphs": 0}
+			reloaded_graphs = blueprint_host.program_ids().size()
+		else:
+			var bp_res: Dictionary = blueprint_host.apply_compiled_reload(
+				compiled_bp,
+				new_schema,
+				new_object_bp_id,
+				not has_object_bp_override
+			)
+			if not bool(bp_res.get("ok", false)):
+				return {"ok": false, "error": str(bp_res.get("error", "Blueprint hot reload failed")), "reentered": false, "reloaded_graphs": 0}
+			reloaded_graphs = int(bp_res.get("reloaded_graphs", 0))
+		if _profile != null:
+			if new_schema != null:
+				_profile.blackboard_schema = new_schema.duplicate(true)
+			if has_object_bp_override:
+				_profile.object_blueprint = candidate_graphs.get(new_object_bp_id, null).duplicate(true) if candidate_graphs.has(new_object_bp_id) else null
+			elif _profile.object_blueprint != null and candidate_graphs.has(_profile.object_blueprint.graph_id):
+				_profile.object_blueprint = candidate_graphs[_profile.object_blueprint.graph_id].duplicate(true)
+
+	var reentered := false
+	if new_fsm != null:
+		_inside_runner = true
+		var fsm_res: Dictionary = fsm.hot_reload_definition(new_fsm)
+		_inside_runner = false
+		if not bool(fsm_res.get("ok", false)):
+			return {"ok": false, "error": str(fsm_res.get("error", "FSM hot reload failed")), "reentered": bool(fsm_res.get("reentered", false)), "reloaded_graphs": reloaded_graphs}
+		reentered = bool(fsm_res.get("reentered", false))
+		if _profile != null:
+			_profile.fsm = new_fsm.duplicate_deep(Resource.DEEP_DUPLICATE_ALL)
+
+	if blueprint_host != null and context != null:
+		blueprint_host.blackboard.publish(context.parameters)
+	return {"ok": true, "error": "", "reentered": reentered, "reloaded_graphs": reloaded_graphs}
 
 
 func start(feedback: Dictionary = {}) -> bool:
@@ -206,6 +376,7 @@ func stop(reason: StringName = &"stopped") -> void:
 
 
 func _stop_now(reason: StringName) -> void:
+	_pending_hot_reload.clear()
 	if fsm != null: fsm.stop(reason)
 	if blueprint_host != null and (fsm == null or not fsm.running): blueprint_host.stop(String(reason))
 
@@ -226,6 +397,13 @@ func set_feedback(values: Dictionary) -> bool:
 
 func step(delta: float, feedback: Dictionary = {}, events: Array[StringName] = [], pressed_inputs: Array[StringName] = []) -> bool:
 	if fsm == null or not fsm.running: return false
+	if not _pending_hot_reload.is_empty() and can_apply_hot_reload_now():
+		var pending := _pending_hot_reload
+		_pending_hot_reload = {}
+		var reload_res := apply_hot_reload(pending)
+		var cb: Variant = pending.get("on_complete")
+		if cb is Callable and (cb as Callable).is_valid():
+			(cb as Callable).call(reload_res)
 	if not _begin_operation(&"step"): return false
 	var advanced := _step_session(delta, feedback, events, pressed_inputs)
 	var completed := _end_operation()

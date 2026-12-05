@@ -86,8 +86,10 @@ func revert(resource: Resource, retained: Array[Resource] = [], fallback: Resour
 	var copy := Copy.clone(loaded)
 	var replacements := {}
 	for draft in copy.external:
-		var key := file_key(copy.external[draft])
-		if resources.has(key): replacements[draft] = resources[key]
+		var dep_path: String = copy.external[draft]
+		var key := file_key(dep_path)
+		if not resources.has(key): _remember(draft, dep_path)
+		replacements[draft] = resources[key]
 	_collect_canonical_pairs(loaded, copy.draft, replacements, {})
 	replacements.erase(copy.draft)
 	_collect_retained(copy.draft, retained, replacements, {})
