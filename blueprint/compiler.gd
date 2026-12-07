@@ -3,8 +3,14 @@ extends RefCounted
 ## Compile IDs to indices; precompute a nonrecursive data-evaluation plan per op.
 
 const Types = preload("res://addons/ability_editor/blueprint/types.gd")
+const InputMapping = preload("res://addons/ability_editor/runtime/input_map.gd")
+const TagCatalog = preload("res://addons/ability_editor/resources/tag_catalog_access.gd")
 const PURE = ["constant", "read", "variable", "argument", "add", "less", "equal"]
-const FLOW = ["entry", "write", "set_variable", "branch", "call", "emit"]
+const LISTENERS = ["listen_input", "listen_tag", "listen_custom_event"]
+const FLOW = ["entry", "listen_input", "listen_tag", "listen_custom_event", "write", "set_variable", "branch", "call", "emit"]
+const INPUT_MODES = ["pressed", "released", "hold"]
+const TAG_PHASES = ["added", "removed", "refreshed"]
+const CUSTOM_EVENT_TIMINGS = ["begin", "tick", "end"]
 const RESERVED = {"enter": {}, "exit": {"reason": TYPE_STRING},
 	"physics": {"delta": TYPE_FLOAT}, "frame": {"delta": TYPE_FLOAT}}
 var errors: PackedStringArray = []
@@ -43,6 +49,7 @@ func compile(graph: Resource, fields: Dictionary, actions: Dictionary = {}) -> D
 		code.append(source.duplicate(true))
 	if not errors.is_empty(): return {}
 	var entries := {}
+	var listeners := {"input": [], "tag": [], "custom_event": []}
 	for node in code:
 		node["config"] = node.get("config", {})
 		node["inputs"] = node.get("inputs", {})
@@ -79,6 +86,12 @@ func compile(graph: Resource, fields: Dictionary, actions: Dictionary = {}) -> D
 			var name: Variant = node.config.get("event", "")
 			if not Types.identifier(name) or not events.has(name) or entries.has(name): _error(node, "Invalid or duplicate entry")
 			else: entries[name] = ids[node.id]
+		elif node.type == "listen_input":
+			_compile_input_listener(node, ids[node.id], listeners.input)
+		elif node.type == "listen_tag":
+			_compile_tag_listener(node, ids[node.id], listeners.tag)
+		elif node.type == "listen_custom_event":
+			_compile_custom_event_listener(node, ids[node.id], listeners.custom_event)
 	# Lifecycle entries are optional; an empty graph is a valid no-op.
 	if not errors.is_empty(): return {}
 	for node in code:
@@ -99,7 +112,8 @@ func compile(graph: Resource, fields: Dictionary, actions: Dictionary = {}) -> D
 			# with different target types without mutating the cached source value.
 			node.conversions[port] = {"from": source.value_type, "to": target_type}
 		for target in node.next.values():
-			if code[target].pure or code[target].type == "entry": _error(node, "Execution target must be an operation")
+			if code[target].pure or code[target].type == "entry" or code[target].type in LISTENERS:
+				_error(node, "Execution target must be an operation")
 	if not errors.is_empty(): return {}
 	# Kahn ordering detects both data cycles and unsupported raw control cycles.
 	var data_order := _order(code, true)
@@ -128,9 +142,96 @@ func compile(graph: Resource, fields: Dictionary, actions: Dictionary = {}) -> D
 				if source.type == "argument" and events[event].get(source.config.key) != source.value_type:
 					_error(source, "Argument is not declared by reachable event %s" % event)
 			pending.append_array(node.next.values())
+	for group in [listeners.input, listeners.tag, listeners.custom_event]:
+		for item in group:
+			var pending: Array = [item.node_index]
+			var visited := {}
+			while not pending.is_empty():
+				var index: int = pending.pop_back()
+				if visited.has(index): continue
+				visited[index] = true
+				var node: Dictionary = code[index]
+				for dependency in node.evaluation:
+					var source: Dictionary = code[dependency]
+					if source.type == "argument":
+						_error(source, "Argument is not available in listener %s" % item.node_id)
+				pending.append_array(node.next.values())
 	if not errors.is_empty(): return {}
-	return {"version": 1, "id": graph.graph_id, "code": code, "entries": entries,
+	return {"version": 1, "id": graph.graph_id, "code": code, "entries": entries, "listeners": listeners,
 		"events": events, "variables": graph.variables.duplicate(true), "fields": fields.duplicate(true)}
+
+func _compile_input_listener(node: Dictionary, node_index: int, bucket: Array) -> void:
+	var ok := true
+	var raw_action: Variant = node.config.get("action", "")
+	if not Types.identifier(raw_action) or not InputMapping.has_action(StringName(raw_action)):
+		_error(node, "Invalid or unknown input action: %s" % str(raw_action))
+		ok = false
+	var raw_mode: Variant = node.config.get("mode", "")
+	var mode_str := String(raw_mode) if (raw_mode is String or raw_mode is StringName) else ""
+	if mode_str not in INPUT_MODES:
+		_error(node, "Invalid input listener mode: %s" % str(raw_mode))
+		ok = false
+	var hold_seconds := 0.0
+	if mode_str == "hold":
+		var raw_hold: Variant = node.config.get("hold_seconds", 0.0)
+		if typeof(raw_hold) not in [TYPE_INT, TYPE_FLOAT] or not is_finite(float(raw_hold)) or float(raw_hold) <= 0.0:
+			_error(node, "Hold duration must be a finite positive number")
+			ok = false
+		else:
+			hold_seconds = float(raw_hold)
+	if ok:
+		bucket.append({
+			"node_index": node_index,
+			"node_id": String(node.id),
+			"action": StringName(raw_action),
+			"mode": mode_str,
+			"hold_seconds": hold_seconds,
+		})
+
+func _compile_tag_listener(node: Dictionary, node_index: int, bucket: Array) -> void:
+	var ok := true
+	var raw_tag_id: Variant = node.config.get("tag_id", "")
+	if not Types.identifier(raw_tag_id):
+		_error(node, "Tag ID is required")
+		ok = false
+	elif TagCatalog.catalog() == null:
+		_error(node, "Tag catalog is unavailable")
+		ok = false
+	elif not TagCatalog.has_tag(StringName(raw_tag_id)):
+		_error(node, "Unknown tag ID: %s" % String(raw_tag_id))
+		ok = false
+	var raw_phase: Variant = node.config.get("phase", "")
+	var phase_str := String(raw_phase) if (raw_phase is String or raw_phase is StringName) else ""
+	if phase_str not in TAG_PHASES:
+		_error(node, "Invalid tag listener phase: %s" % str(raw_phase))
+		ok = false
+	if ok:
+		bucket.append({
+			"node_index": node_index,
+			"node_id": String(node.id),
+			"tag_id": StringName(raw_tag_id),
+			"phase": phase_str,
+		})
+
+func _compile_custom_event_listener(node: Dictionary, node_index: int, bucket: Array) -> void:
+	var ok := true
+	var raw_key: Variant = node.config.get("event_key", "")
+	var key_str := String(raw_key).strip_edges() if Types.identifier(raw_key) else ""
+	if key_str.is_empty():
+		_error(node, "Custom event keyword is required")
+		ok = false
+	var raw_timing: Variant = node.config.get("timing", "")
+	var timing_str := String(raw_timing) if (raw_timing is String or raw_timing is StringName) else ""
+	if timing_str not in CUSTOM_EVENT_TIMINGS:
+		_error(node, "Invalid custom event listener timing: %s" % str(raw_timing))
+		ok = false
+	if ok:
+		bucket.append({
+			"node_index": node_index,
+			"node_id": String(node.id),
+			"event_key": StringName(key_str),
+			"timing": timing_str,
+		})
 
 func _error(node: Dictionary, message: String) -> void:
 	errors.append("%s: %s" % [node.id, message])

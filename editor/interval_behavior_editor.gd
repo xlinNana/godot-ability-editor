@@ -8,6 +8,7 @@ const VelocityChange = preload("res://addons/ability_editor/resources/behaviors/
 const CaptureAnimationVelocity = preload("res://addons/ability_editor/resources/behaviors/capture_animation_velocity.gd")
 const ApplyAnimationVelocity = preload("res://addons/ability_editor/resources/behaviors/apply_animation_velocity.gd")
 const Blueprint = preload("res://addons/ability_editor/blueprint/interval_behavior.gd")
+const CustomEvent = preload("res://addons/ability_editor/resources/behaviors/send_event.gd")
 const TagBridge = preload("res://addons/ability_editor/editor/tag_bridge.gd")
 const SystemState = preload("res://addons/ability_editor/resources/behaviors/system_state.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
@@ -23,6 +24,8 @@ const TYPES_BY_TRACK = {
 			"description": "采集区间内动画 Root Motion 位移换算的角色局部速度（最后一帧瞬时或区间平均），供紧接着的下一个动作继承。"},
 		{"label": "应用动画速度", "script": ApplyAnimationVelocity, "defaults": {},
 			"description": "继承上一个动作捕获的动画速度：水平分量区间内恒速跟随朝向，垂直分量首次进入时注入物理重力初速。"},
+		{"label": "自定义事件", "script": CustomEvent, "defaults": {"event_name": &"custom_event"},
+			"description": "在区间开始、持续每物理帧与结束/打断时通过事件关键字触发蓝图「监听自定义事件」，并在开始帧触发 FSM「收到事件」。"},
 	],
 	Track.Kind.STATE: [
 		{"label": "系统状态", "script": SystemState, "defaults": {},
@@ -191,6 +194,8 @@ static func behavior_name(behavior: Resource) -> String:
 	if behavior is SystemState: return SystemState.state_name(behavior.state)
 	if behavior is Movement: return Movement.mode_name(behavior.mode)
 	if behavior is Tag: return TagBridge.behavior_label(behavior)
+	if behavior is CustomEvent:
+		return "自定义事件 · %s" % behavior.event_name if not String(behavior.event_name).strip_edges().is_empty() else "自定义事件"
 	var script: Script = behavior.get_script()
 	if script == null: return behavior.resource_name
 	for kind in TYPES_BY_TRACK:

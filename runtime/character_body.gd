@@ -16,7 +16,7 @@ const Motor = preload("res://addons/ability_editor/runtime/character_motor.gd")
 var last_error: String = ""
 var _direction := Vector2.ZERO
 var _heading := Basis.IDENTITY
-var _pressed_actions: Array[StringName] = []
+var _input_events: Array[Dictionary] = []
 var _registered := false
 var _initialized := false
 var _running := false
@@ -130,14 +130,21 @@ func clear_move_input() -> void:
 func press_action(action: StringName) -> void:
 	if action.is_empty():
 		return
-	var existing := _pressed_actions.find(action)
-	if existing >= 0:
-		_pressed_actions.remove_at(existing)
-	_pressed_actions.append(action)
+	_input_events.append({"action": action, "pressed": true})
+
+
+func release_action(action: StringName) -> void:
+	if action.is_empty():
+		return
+	_input_events.append({"action": action, "pressed": false})
 
 
 func clear_action_inputs() -> void:
-	_pressed_actions.clear()
+	_input_events.clear()
+	if is_running() and entity.context != null:
+		var held: Dictionary = entity.context.held_inputs()
+		for action_key in held:
+			entity.release_input(StringName(action_key))
 
 
 func set_playback_speed_scale(scale: float) -> bool:
@@ -169,9 +176,15 @@ func step(delta: float) -> bool:
 	if not is_running(): return false
 	if not is_finite(delta) or delta < 0.0: return _fail("物理角色步长必须是非负有限值")
 	motor.begin_step(_direction, _heading, entity.context)
-	var actions := _pressed_actions.duplicate()
-	_pressed_actions.clear()
-	if not entity.step(delta, _feedback(), [], actions):
+	var events: Array[Dictionary] = _input_events
+	_input_events = []
+	for input_event in events:
+		var action_id: StringName = input_event.get("action", &"")
+		if bool(input_event.get("pressed", false)):
+			entity.press_input(action_id)
+		else:
+			entity.release_input(action_id)
+	if not entity.step(delta, _feedback()):
 		var message := entity.last_error
 		if message.is_empty() and is_instance_valid(entity.controller): message = entity.controller.last_error
 		if message.is_empty():

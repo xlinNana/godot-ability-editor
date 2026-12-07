@@ -310,6 +310,13 @@ func press_input(action: StringName) -> bool:
 	return true
 
 
+func release_input(action: StringName) -> bool:
+	if not running or context == null or action.is_empty():
+		return false
+	context.release_input(action)
+	return true
+
+
 func set_playback_speed_scale(scale: float) -> bool:
 	if not is_finite(scale) or scale < 0.0:
 		last_error = "Playback speed scale must be finite and nonnegative"

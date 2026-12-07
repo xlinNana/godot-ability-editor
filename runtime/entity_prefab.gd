@@ -375,8 +375,8 @@ func stop(reason: StringName = &"stopped") -> void:
 	if is_instance_valid(controller): controller.stop(reason)
 
 
-func step(delta: float, feedback: Dictionary = {}, events: Array[StringName] = [], pressed_inputs: Array[StringName] = []) -> bool:
-	return is_instance_valid(controller) and controller.step(delta, feedback, events, pressed_inputs)
+func step(delta: float, feedback: Dictionary = {}, events: Array[StringName] = [], pressed_inputs: Array[StringName] = [], released_inputs: Array[StringName] = []) -> bool:
+	return is_instance_valid(controller) and controller.step(delta, feedback, events, pressed_inputs, released_inputs)
 
 
 func frame(delta: float) -> bool:
@@ -399,6 +399,14 @@ func send_event(event: StringName, payload: Dictionary = {}, execution_id: int =
 
 func press_input(action: StringName) -> bool:
 	return is_instance_valid(controller) and controller.press_input(action)
+
+
+func release_input(action: StringName) -> bool:
+	return is_instance_valid(controller) and controller.release_input(action)
+
+
+func send_custom_event(event_key: StringName, timing: StringName = &"begin") -> bool:
+	return is_instance_valid(controller) and controller.send_custom_event(event_key, timing)
 
 
 func set_playback_speed_scale(scale: float) -> bool:

@@ -726,6 +726,117 @@ static func find_matching_actions(event: InputEvent, allow_echo: bool = false) -
 	return matched
 
 
+static func event_matches_binding_release(event: InputEvent, binding: Dictionary) -> bool:
+	if event == null:
+		return false
+	var norm := normalize_binding(binding)
+	if norm.is_empty():
+		return false
+	match String(norm.get("type", "")):
+		"key":
+			if not event is InputEventKey:
+				return false
+			var key_ev := event as InputEventKey
+			if key_ev.pressed:
+				return false
+			var expected := int(norm.get("physical_keycode", 0))
+			if key_ev.physical_keycode != KEY_NONE:
+				return int(key_ev.physical_keycode) == expected
+			return int(key_ev.keycode) == expected
+		"mouse_button":
+			if not event is InputEventMouseButton:
+				return false
+			var mouse_ev := event as InputEventMouseButton
+			return not mouse_ev.pressed and int(mouse_ev.button_index) == int(norm.get("button_index", 0))
+		"joypad_button":
+			if not event is InputEventJoypadButton:
+				return false
+			var joy_btn := event as InputEventJoypadButton
+			return not joy_btn.pressed and int(joy_btn.button_index) == int(norm.get("button_index", -1))
+	return false
+
+
+static func event_matches_action_release(event: InputEvent, action_id: StringName) -> bool:
+	if event == null or action_id.is_empty():
+		return false
+	if event is InputEventAction:
+		var act_ev := event as InputEventAction
+		return not act_ev.pressed and act_ev.action == action_id and has_action(action_id)
+	for binding in get_bindings(action_id):
+		if event_matches_binding_release(event, binding):
+			return true
+	return false
+
+
+static func find_released_actions(event: InputEvent) -> Array[StringName]:
+	var matched: Array[StringName] = []
+	if event == null:
+		return matched
+	if event is InputEventAction:
+		var act_ev := event as InputEventAction
+		if not act_ev.pressed and has_action(act_ev.action):
+			matched.append(act_ev.action)
+		return matched
+	for action in get_actions():
+		var action_id := StringName(action.get("id", ""))
+		for binding in action.get("bindings", []):
+			if event_matches_binding_release(event, binding):
+				if not matched.has(action_id):
+					matched.append(action_id)
+				break
+	return matched
+
+
+static func is_binding_physically_pressed(binding: Dictionary) -> bool:
+	var norm := normalize_binding(binding)
+	if norm.is_empty():
+		return false
+	match String(norm.get("type", "")):
+		"key":
+			var code := int(norm.get("physical_keycode", 0))
+			if code <= 0:
+				return false
+			return Input.is_physical_key_pressed(code as Key)
+		"mouse_button":
+			var btn := int(norm.get("button_index", 0))
+			if btn <= 0:
+				return false
+			return Input.is_mouse_button_pressed(btn as MouseButton)
+		"joypad_button":
+			var btn := int(norm.get("button_index", -1))
+			if btn < 0:
+				return false
+			var pads := Input.get_connected_joypads()
+			if pads.is_empty():
+				return Input.is_joy_button_pressed(0, btn as JoyButton)
+			for device in pads:
+				if Input.is_joy_button_pressed(device, btn as JoyButton):
+					return true
+			return false
+		"joypad_motion":
+			var axis := int(norm.get("axis", -1))
+			if axis < 0:
+				return false
+			var expected_sign := float(norm.get("axis_value", 1.0))
+			var pads := Input.get_connected_joypads()
+			if pads.is_empty():
+				return (Input.get_joy_axis(0, axis as JoyAxis) * expected_sign) >= 0.35
+			for device in pads:
+				if (Input.get_joy_axis(device, axis as JoyAxis) * expected_sign) >= 0.35:
+					return true
+			return false
+	return false
+
+
+static func is_action_physically_pressed(action_id: StringName) -> bool:
+	if action_id.is_empty():
+		return false
+	for binding in get_bindings(action_id):
+		if is_binding_physically_pressed(binding):
+			return true
+	return false
+
+
 ## Returns a dictionary of {binding_key: {"label": String, "actions": Array[String]}}
 ## for bindings shared by 2 or more actions.
 static func find_conflicts() -> Dictionary:

@@ -9,6 +9,7 @@ var parameters: Dictionary = {}
 var capabilities: Dictionary = {}
 var event_capacity: int = 256
 var active_execution_id: int = 0
+var step_index: int = 0
 var cancel_requested: bool = false
 var error_message: String = ""
 var _events: Array[Dictionary] = []
@@ -16,6 +17,8 @@ var _tags: Dictionary = {}
 var _system_states: Dictionary = {}
 var _queued_inputs: Dictionary = {}
 var _active_inputs: Dictionary = {}
+var _held_inputs: Dictionary = {}
+var _bp_input_events: Array[Dictionary] = []
 var _last_queued_input: StringName = &""
 var _last_active_input: StringName = &""
 var _buffered_input: StringName = &""
@@ -163,6 +166,9 @@ func send_event(name: StringName, payload: Dictionary = {}, execution_id: int = 
 	_sequence += 1
 	_events.append({"name": name, "payload": payload.duplicate(true),
 		"execution_id": execution_id, "sequence": _sequence, "sender": get_instance_id()})
+	var bp_host: Variant = capabilities.get(&"blueprints")
+	if bp_host is Object and is_instance_valid(bp_host) and bp_host.has_method("enqueue_custom_event"):
+		bp_host.enqueue_custom_event(name, &"begin")
 	return true
 
 
@@ -184,6 +190,7 @@ func reset_runtime() -> void:
 	clear_on_ground()
 	clear_action_playback()
 	clear_captured_animation_velocity()
+	step_index = 0
 	_completed_execution_id = 0
 	active_execution_id = 0
 	cancel_requested = false
@@ -235,9 +242,35 @@ func press_input(action: StringName) -> void:
 	_last_queued_input = action
 	if not _in_input_tick and has_state(SystemState.State.PRE_INPUT):
 		_buffered_input = action
+	_held_inputs[action] = true
+	_bp_input_events.append({"action": action, "mode": &"pressed"})
+
+
+func release_input(action: StringName) -> void:
+	if action.is_empty():
+		return
+	_held_inputs.erase(action)
+	_bp_input_events.append({"action": action, "mode": &"released"})
+
+
+func is_input_held(action: StringName) -> bool:
+	if action.is_empty():
+		return false
+	return _held_inputs.has(action)
+
+
+func held_inputs() -> Dictionary:
+	return _held_inputs.duplicate()
+
+
+func take_blueprint_input_events() -> Array[Dictionary]:
+	var result: Array[Dictionary] = _bp_input_events
+	_bp_input_events = []
+	return result
 
 
 func begin_input_tick() -> void:
+	step_index += 1
 	_active_inputs = _queued_inputs.duplicate()
 	_last_active_input = _last_queued_input
 	_queued_inputs.clear()
@@ -288,6 +321,8 @@ func clear_inputs() -> void:
 	_last_active_input = &""
 	_buffered_input = &""
 	_in_input_tick = false
+	_held_inputs.clear()
+	_bp_input_events.clear()
 
 
 func set_on_ground(grounded: bool) -> void:
@@ -383,15 +418,34 @@ static func _is_body_on_ground(body: CharacterBody3D) -> bool:
 
 
 func acquire_tag(tag: StringName) -> void:
-	_tags[tag] = int(_tags.get(tag, 0)) + 1
+	var prev: int = int(_tags.get(tag, 0))
+	_tags[tag] = prev + 1
+	var bp_host: Variant = capabilities.get(&"blueprints")
+	if bp_host is Object and is_instance_valid(bp_host) and bp_host.has_method("enqueue_tag_change"):
+		bp_host.enqueue_tag_change(tag, &"added" if prev == 0 else &"refreshed")
 
 
 func release_tag(tag: StringName) -> void:
-	var count: int = int(_tags.get(tag, 0)) - 1
+	var prev: int = int(_tags.get(tag, 0))
+	if prev <= 0:
+		return
+	var count: int = prev - 1
 	if count <= 0:
 		_tags.erase(tag)
+		var bp_host: Variant = capabilities.get(&"blueprints")
+		if bp_host is Object and is_instance_valid(bp_host) and bp_host.has_method("enqueue_tag_change"):
+			bp_host.enqueue_tag_change(tag, &"removed")
 	else:
 		_tags[tag] = count
+
+
+func refresh_tag(tag: StringName) -> bool:
+	if not _tags.has(tag):
+		return false
+	var bp_host: Variant = capabilities.get(&"blueprints")
+	if bp_host is Object and is_instance_valid(bp_host) and bp_host.has_method("enqueue_tag_change"):
+		bp_host.enqueue_tag_change(tag, &"refreshed")
+	return true
 
 
 func has_tag(tag: StringName) -> bool:

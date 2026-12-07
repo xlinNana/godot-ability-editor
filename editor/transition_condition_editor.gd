@@ -10,7 +10,6 @@ const Condition = preload("res://addons/ability_editor/resources/condition.gd")
 const Rule = preload("res://addons/ability_editor/resources/conditions/transition_condition.gd")
 const ValueCondition = preload("res://addons/ability_editor/resources/conditions/value_condition.gd")
 const ConditionGroup = preload("res://addons/ability_editor/resources/conditions/condition_group.gd")
-const SendEventBehavior = preload("res://addons/ability_editor/resources/behaviors/send_event.gd")
 const SystemState = preload("res://addons/ability_editor/resources/behaviors/system_state.gd")
 const InputMapping = preload("res://addons/ability_editor/runtime/input_map.gd")
 const TagBridge = preload("res://addons/ability_editor/editor/tag_bridge.gd")
@@ -48,7 +47,6 @@ const OPERATOR_TOOLTIPS := {
 }
 
 const PRESET_BLACKBOARD := 100
-const PRESET_EVENT_PAYLOAD := 101
 const PRESET_GROUP := 102
 const PRESET_MOVE_SPEED := 103
 const PRESET_ACTION_TAG_VALUE := 104
@@ -314,8 +312,7 @@ func refresh(force: bool = false) -> void:
 	var bb_entries := _blackboard_entries()
 	var managed_tags := _managed_tags()
 	var input_actions := _input_actions()
-	var known_events := _known_events()
-	var structure := _compute_structure_key(rules, bb_entries, managed_tags, input_actions, known_events)
+	var structure := _compute_structure_key(rules, bb_entries, managed_tags, input_actions)
 
 	_mode.visible = rules.conditions.size() >= 2
 	_syncing_controls = true
@@ -330,7 +327,7 @@ func refresh(force: bool = false) -> void:
 	if structure != _structure_key:
 		_structure_key = structure
 		_shown_rules = rules
-		_rebuild_rows(rules, bb_entries, managed_tags, input_actions, known_events)
+		_rebuild_rows(rules, bb_entries, managed_tags, input_actions)
 	else:
 		# Keep the existing projected Rules when edge.rules == null so bound
 		# closures for transient Rule instances stay aligned with _shown_rules.
@@ -356,7 +353,6 @@ func _rebuild_add_menu() -> void:
 		_add_menu.add_item(RULE_NAMES[kind], kind)
 	_add_menu.add_item("移动速度", PRESET_MOVE_SPEED)
 	_add_menu.add_item("黑板参数判断", PRESET_BLACKBOARD)
-	_add_menu.add_item("事件参数判断", PRESET_EVENT_PAYLOAD)
 
 
 func _sync_unique_add_items(rules: Rules) -> void:
@@ -370,7 +366,7 @@ func _sync_unique_add_items(rules: Rules) -> void:
 			_add_menu.set_item_disabled(idx, unique_kinds[kind])
 
 
-func _compute_structure_key(rules: Rules, bb_entries: Array[Dictionary], managed_tags: Array[Dictionary], input_actions: Array[Dictionary], known_events: Array[StringName]) -> Array:
+func _compute_structure_key(rules: Rules, bb_entries: Array[Dictionary], managed_tags: Array[Dictionary], input_actions: Array[Dictionary]) -> Array:
 	var bb_sig: Array = []
 	for entry in bb_entries:
 		bb_sig.append([entry.key, entry.value_type, entry.label])
@@ -394,7 +390,7 @@ func _compute_structure_key(rules: Rules, bb_entries: Array[Dictionary], managed
 			edge.required_state,
 			edge.force_interrupt,
 		]
-	return [edge.get_instance_id(), edge.rules != null, legacy_sig, bb_sig, tag_sig, input_sig, known_events, conditions_sig]
+	return [edge.get_instance_id(), edge.rules != null, legacy_sig, bb_sig, tag_sig, input_sig, conditions_sig]
 
 
 func _condition_structure_key(condition: Resource, ancestors: Dictionary) -> Array:
@@ -427,7 +423,7 @@ func _clear_rows() -> void:
 	_rebuilding_rows = false
 
 
-func _rebuild_rows(rules: Rules, bb_entries: Array[Dictionary], managed_tags: Array[Dictionary], input_actions: Array[Dictionary], known_events: Array[StringName]) -> void:
+func _rebuild_rows(rules: Rules, bb_entries: Array[Dictionary], managed_tags: Array[Dictionary], input_actions: Array[Dictionary]) -> void:
 	_clear_rows()
 	for index in range(rules.conditions.size()):
 		var condition := rules.conditions[index]
@@ -439,7 +435,6 @@ func _rebuild_rows(rules: Rules, bb_entries: Array[Dictionary], managed_tags: Ar
 			bb_entries,
 			managed_tags,
 			input_actions,
-			known_events,
 			0,
 			{}
 		)
@@ -454,7 +449,6 @@ func _build_condition_card(
 	bb_entries: Array[Dictionary],
 	managed_tags: Array[Dictionary],
 	input_actions: Array[Dictionary],
-	known_events: Array[StringName],
 	depth: int,
 	ancestors: Dictionary
 ) -> PanelContainer:
@@ -487,11 +481,11 @@ func _build_condition_card(
 	next_ancestors[cid] = true
 
 	if condition is Rule:
-		_build_rule_row(body, condition as Rule, remove_callback, managed_tags, input_actions, known_events)
+		_build_rule_row(body, condition as Rule, remove_callback, managed_tags, input_actions)
 	elif condition is ValueCondition:
 		_build_value_row(body, condition as ValueCondition, remove_callback, bb_entries, managed_tags)
 	elif condition is ConditionGroup:
-		_build_group_row(body, condition as ConditionGroup, remove_callback, bb_entries, managed_tags, input_actions, known_events, depth, next_ancestors)
+		_build_group_row(body, condition as ConditionGroup, remove_callback, bb_entries, managed_tags, input_actions, depth, next_ancestors)
 	else:
 		_build_custom_row(body, condition, remove_callback)
 
@@ -588,8 +582,7 @@ func _build_rule_row(
 	rule: Rule,
 	remove_callback: Callable,
 	managed_tags: Array[Dictionary],
-	input_actions: Array[Dictionary],
-	known_events: Array[StringName]
+	input_actions: Array[Dictionary]
 ) -> void:
 	var kind_name: String = RULE_NAMES[rule.kind] if rule.kind in range(RULE_NAMES.size()) else "未知条件"
 	var row := HBoxContainer.new()
@@ -626,37 +619,20 @@ func _build_rule_row(
 			row.add_child(_make_remove_button(remove_callback))
 
 		Rule.Kind.EVENT:
-			var prefix := _make_prefix_label("事件", "收到事件：收到此事件名时满足条件。")
+			var prefix := _make_prefix_label("事件", "收到事件：收到此自定义事件关键字时满足条件。")
 			row.add_child(prefix)
 
 			var input := LineEdit.new()
 			input.name = "TransitionEventName"
-			input.placeholder_text = "事件名"
-			input.tooltip_text = "收到此事件名时满足条件。"
+			input.placeholder_text = "自定义事件关键字"
+			input.tooltip_text = "输入自定义事件关键字（开放文本）；收到对应事件时满足条件。"
 			input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			_apply_compact_control(input)
 			input.text_submitted.connect(func(value: String) -> void:
-				_commit_condition_edit(rule, {"event_name": StringName(value)}, "修改事件名称"))
+				_commit_condition_edit(rule, {"event_name": StringName(value)}, "修改事件关键字"))
 			input.focus_exited.connect(func() -> void:
-				_commit_condition_edit(rule, {"event_name": StringName(input.text)}, "修改事件名称"))
+				_commit_condition_edit(rule, {"event_name": StringName(input.text)}, "修改事件关键字"))
 			row.add_child(input)
-
-			if not known_events.is_empty():
-				var pick := MenuButton.new()
-				pick.name = "TransitionEventSuggestions"
-				pick.text = "▾"
-				pick.flat = false
-				pick.custom_minimum_size = Vector2(24, 22)
-				pick.add_theme_font_size_override("font_size", 11)
-				pick.tooltip_text = "快速选择当前 FSM 动作中配置的事件名称。"
-				var popup := pick.get_popup()
-				popup.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-				for i in range(known_events.size()):
-					popup.add_item(String(known_events[i]), i)
-				popup.id_pressed.connect(func(idx: int) -> void:
-					if idx >= 0 and idx < known_events.size():
-						_commit_condition_edit(rule, {"event_name": known_events[idx]}, "选择事件名称"))
-				row.add_child(pick)
 
 			row.add_child(_make_remove_button(remove_callback))
 			_bindings.append({"kind": "negate", "condition": rule, "button": negate_btn, "title": prefix, "base_title": ""})
@@ -1320,7 +1296,6 @@ func _build_group_row(
 	bb_entries: Array[Dictionary],
 	managed_tags: Array[Dictionary],
 	input_actions: Array[Dictionary],
-	known_events: Array[StringName],
 	depth: int,
 	ancestors: Dictionary
 ) -> void:
@@ -1379,7 +1354,6 @@ func _build_group_row(
 				bb_entries,
 				managed_tags,
 				input_actions,
-				known_events,
 				depth + 1,
 				ancestors
 			)
@@ -1789,13 +1763,6 @@ func _create_preset_condition(preset_id: int) -> Condition:
 			vc.value_type = ValueCondition.ValueType.BOOL
 			vc.bool_value = true
 			return vc
-		PRESET_EVENT_PAYLOAD:
-			var vc := ValueCondition.new()
-			vc.source = ValueCondition.Source.EVENT_PAYLOAD
-			vc.operator = ValueCondition.Operator.EQUAL
-			vc.value_type = ValueCondition.ValueType.BOOL
-			vc.bool_value = true
-			return vc
 		PRESET_ACTION_TAG_VALUE:
 			var vc := ValueCondition.new()
 			vc.source = ValueCondition.Source.ACTION_TAG
@@ -2037,36 +2004,6 @@ func _input_actions() -> Array[Dictionary]:
 			"display_name": display,
 			"label": InputMapping.format_action_with_bindings(id),
 		})
-	return result
-
-
-func _known_events() -> Array[StringName]:
-	var seen := {}
-	var result: Array[StringName] = []
-	if definition == null:
-		return result
-	var states: Variant = definition.get("states")
-	if not states is Array:
-		return result
-	for state in states:
-		if state == null:
-			continue
-		var action: Resource = state.get("action") as Resource
-		if action == null:
-			continue
-		var events: Variant = action.get("events")
-		if not events is Array:
-			continue
-		for item in events:
-			if item == null:
-				continue
-			var behavior: Resource = item.get("behavior") as Resource
-			if behavior is SendEventBehavior:
-				var ev: StringName = behavior.event_name
-				if not ev.is_empty() and not seen.has(ev):
-					seen[ev] = true
-					result.append(ev)
-	result.sort_custom(func(a: StringName, b: StringName) -> bool: return String(a) < String(b))
 	return result
 
 

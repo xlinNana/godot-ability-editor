@@ -8,8 +8,42 @@ const Registry = preload("res://addons/ability_editor/blueprint/registry.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
 const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
 const ConfigDrawer = preload("res://addons/ability_editor/editor/config_drawer.gd")
-const KINDS = ["entry", "constant", "read", "write", "variable", "set_variable", "argument", "add", "less", "equal", "branch", "call", "emit"]
-const NAMES = ["事件入口", "常量", "读取黑板", "写入黑板", "读取私有变量", "写入私有变量", "事件参数", "加法", "小于", "相等", "条件分支", "业务调用", "发送事件"]
+const InputMapping = preload("res://addons/ability_editor/runtime/input_map.gd")
+const TagBridge = preload("res://addons/ability_editor/editor/tag_bridge.gd")
+const LISTENER_KINDS = ["listen_input", "listen_tag", "listen_custom_event"]
+const KINDS = ["entry", "listen_input", "listen_tag", "listen_custom_event", "constant", "read", "write", "variable", "set_variable", "argument", "add", "less", "equal", "branch", "call", "emit"]
+const NAMES = ["事件入口", "监听按键输入", "监听 Tag 变化", "监听自定义事件", "常量", "读取黑板", "写入黑板", "读取私有变量", "写入私有变量", "事件参数", "加法", "小于", "相等", "条件分支", "业务调用", "发送事件"]
+const INPUT_MODE_OPTIONS := [
+	{"id": "pressed", "label": "按下"},
+	{"id": "released", "label": "松开"},
+	{"id": "hold", "label": "长按"},
+]
+const INPUT_MODE_LABELS := {
+	"pressed": "按下",
+	"released": "松开",
+	"hold": "长按",
+}
+const TAG_PHASE_OPTIONS := [
+	{"id": "added", "label": "添加"},
+	{"id": "removed", "label": "移除"},
+	{"id": "refreshed", "label": "刷新"},
+]
+const TAG_PHASE_LABELS := {
+	"added": "添加",
+	"removed": "移除",
+	"refreshed": "刷新",
+}
+const CUSTOM_EVENT_TIMING_OPTIONS := [
+	{"id": "begin", "label": "仅开始时运行", "short": "仅开始"},
+	{"id": "tick", "label": "自定义事件每帧运行", "short": "每帧"},
+	{"id": "end", "label": "仅结束时运行", "short": "仅结束"},
+]
+const CUSTOM_EVENT_TIMING_SHORT := {
+	"begin": "仅开始",
+	"tick": "每帧",
+	"end": "仅结束",
+}
+const DEFAULT_HOLD_SECONDS := 0.3
 const PORT_LABELS = {
 	"@in": "执行",
 	"out": "继续",
@@ -177,6 +211,21 @@ var _type_hint: Label
 var _value_section: VBoxContainer
 var _value_label: Label
 var _branch_hint: Label
+var _input_listener_section: VBoxContainer
+var _input_action_select: OptionButton
+var _input_map_button: Button
+var _input_action_warning: Label
+var _input_mode_select: OptionButton
+var _input_hold_section: VBoxContainer
+var _input_hold_spin: SpinBox
+var _tag_listener_section: VBoxContainer
+var _tag_select: OptionButton
+var _tag_manager_button: Button
+var _tag_warning: Label
+var _tag_phase_select: OptionButton
+var _custom_event_listener_section: VBoxContainer
+var _custom_event_key: LineEdit
+var _custom_event_timing_select: OptionButton
 var _form_status: Label
 var _apply_button: Button
 var _delete_node_button: Button
@@ -457,6 +506,201 @@ func _build_node_config_form() -> void:
 	_branch_hint.hide()
 	_node_form.add_child(_branch_hint)
 
+	_input_listener_section = VBoxContainer.new()
+	_input_listener_section.name = "InputListenerSection"
+	_input_listener_section.add_theme_constant_override("separation", 6)
+	_input_listener_section.hide()
+	_node_form.add_child(_input_listener_section)
+
+	var input_action_label := Label.new()
+	input_action_label.text = "按键映射"
+	input_action_label.theme_type_variation = &"SectionTitle"
+	input_action_label.add_theme_font_size_override("font_size", 12)
+	_input_listener_section.add_child(input_action_label)
+
+	var input_action_row := HBoxContainer.new()
+	input_action_row.add_theme_constant_override("separation", 6)
+	_input_listener_section.add_child(input_action_row)
+
+	_input_action_select = OptionButton.new()
+	_input_action_select.name = "ListenInputActionSelect"
+	_input_action_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_input_action_select.fit_to_longest_item = false
+	_input_action_select.clip_text = true
+	_input_action_select.tooltip_text = "选择监听的逻辑按键映射；具体物理按键可在按键映射表中配置。"
+	_input_action_select.item_selected.connect(_on_input_listener_changed)
+	input_action_row.add_child(_input_action_select)
+
+	_input_map_button = Button.new()
+	_input_map_button.name = "OpenInputMapButton"
+	_input_map_button.text = "按键映射表"
+	_input_map_button.theme_type_variation = &"ToolbarButton"
+	_input_map_button.focus_mode = Control.FOCUS_NONE
+	_input_map_button.tooltip_text = "打开按键映射表窗口，配置各逻辑按键对应的键盘、鼠标或手柄输入。"
+	_input_map_button.pressed.connect(_open_input_map_editor)
+	input_action_row.add_child(_input_map_button)
+
+	_input_action_warning = Label.new()
+	_input_action_warning.name = "ListenInputActionWarning"
+	_input_action_warning.add_theme_font_size_override("font_size", 11)
+	_input_action_warning.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+	_input_action_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_input_action_warning.hide()
+	_input_listener_section.add_child(_input_action_warning)
+
+	var input_mode_label := Label.new()
+	input_mode_label.text = "交互方式"
+	input_mode_label.theme_type_variation = &"SectionTitle"
+	input_mode_label.add_theme_font_size_override("font_size", 12)
+	_input_listener_section.add_child(input_mode_label)
+
+	_input_mode_select = OptionButton.new()
+	_input_mode_select.name = "ListenInputModeSelect"
+	_input_mode_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for entry in INPUT_MODE_OPTIONS:
+		var idx := _input_mode_select.item_count
+		_input_mode_select.add_item(String(entry.label))
+		_input_mode_select.set_item_metadata(idx, String(entry.id))
+	_input_mode_select.item_selected.connect(_on_input_listener_changed)
+	_input_listener_section.add_child(_input_mode_select)
+
+	_input_hold_section = VBoxContainer.new()
+	_input_hold_section.name = "ListenInputHoldSection"
+	_input_hold_section.add_theme_constant_override("separation", 4)
+	_input_hold_section.hide()
+	_input_listener_section.add_child(_input_hold_section)
+
+	var input_hold_label := Label.new()
+	input_hold_label.text = "长按时长（秒）"
+	input_hold_label.theme_type_variation = &"SectionTitle"
+	input_hold_label.add_theme_font_size_override("font_size", 12)
+	_input_hold_section.add_child(input_hold_label)
+
+	_input_hold_spin = SpinBox.new()
+	_input_hold_spin.name = "ListenInputHoldSpinBox"
+	_input_hold_spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_input_hold_spin.min_value = 0.01
+	_input_hold_spin.max_value = 60.0
+	_input_hold_spin.step = 0.05
+	_input_hold_spin.suffix = " s"
+	_input_hold_spin.value = DEFAULT_HOLD_SECONDS
+	_input_hold_spin.value_changed.connect(_on_input_listener_changed)
+	_input_hold_section.add_child(_input_hold_spin)
+
+	var input_hold_hint := Label.new()
+	input_hold_hint.text = "持续按住达到该时长后触发一次，松开后重置计时；节点激活时若按键已按住，从激活时刻起重新计时。"
+	input_hold_hint.theme_type_variation = &"TimelineMutedLabel"
+	input_hold_hint.add_theme_font_size_override("font_size", 11)
+	input_hold_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_input_hold_section.add_child(input_hold_hint)
+
+	_tag_listener_section = VBoxContainer.new()
+	_tag_listener_section.name = "TagListenerSection"
+	_tag_listener_section.add_theme_constant_override("separation", 6)
+	_tag_listener_section.hide()
+	_node_form.add_child(_tag_listener_section)
+
+	var tag_target_label := Label.new()
+	tag_target_label.text = "目标 Tag"
+	tag_target_label.theme_type_variation = &"SectionTitle"
+	tag_target_label.add_theme_font_size_override("font_size", 12)
+	_tag_listener_section.add_child(tag_target_label)
+
+	var tag_row := HBoxContainer.new()
+	tag_row.add_theme_constant_override("separation", 6)
+	_tag_listener_section.add_child(tag_row)
+
+	_tag_select = OptionButton.new()
+	_tag_select.name = "ListenTagSelect"
+	_tag_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tag_select.fit_to_longest_item = false
+	_tag_select.clip_text = true
+	_tag_select.tooltip_text = "选择监听的托管 Tag（保存稳定的 Tag ID）。"
+	_tag_select.item_selected.connect(_on_tag_listener_changed)
+	tag_row.add_child(_tag_select)
+
+	_tag_manager_button = Button.new()
+	_tag_manager_button.name = "OpenTagManagerButton"
+	_tag_manager_button.text = "Tag 管理"
+	_tag_manager_button.theme_type_variation = &"ToolbarButton"
+	_tag_manager_button.focus_mode = Control.FOCUS_NONE
+	_tag_manager_button.tooltip_text = "打开 Tag 管理窗口，新增、重命名或管理项目 TAG。"
+	_tag_manager_button.pressed.connect(_open_tag_manager)
+	tag_row.add_child(_tag_manager_button)
+
+	_tag_warning = Label.new()
+	_tag_warning.name = "ListenTagWarning"
+	_tag_warning.add_theme_font_size_override("font_size", 11)
+	_tag_warning.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+	_tag_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tag_warning.hide()
+	_tag_listener_section.add_child(_tag_warning)
+
+	var tag_phase_label := Label.new()
+	tag_phase_label.text = "监听阶段"
+	tag_phase_label.theme_type_variation = &"SectionTitle"
+	tag_phase_label.add_theme_font_size_override("font_size", 12)
+	_tag_listener_section.add_child(tag_phase_label)
+
+	_tag_phase_select = OptionButton.new()
+	_tag_phase_select.name = "ListenTagPhaseSelect"
+	_tag_phase_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for entry in TAG_PHASE_OPTIONS:
+		var idx := _tag_phase_select.item_count
+		_tag_phase_select.add_item(String(entry.label))
+		_tag_phase_select.set_item_metadata(idx, String(entry.id))
+	_tag_phase_select.item_selected.connect(_on_tag_listener_changed)
+	_tag_listener_section.add_child(_tag_phase_select)
+
+	var tag_phase_hint := Label.new()
+	tag_phase_hint.text = "添加（计数 0→1）、移除（计数 1→0）、刷新（持有期间再次获得或主动刷新）；每次变化仅触发一次。"
+	tag_phase_hint.theme_type_variation = &"TimelineMutedLabel"
+	tag_phase_hint.add_theme_font_size_override("font_size", 11)
+	tag_phase_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tag_listener_section.add_child(tag_phase_hint)
+
+	_custom_event_listener_section = VBoxContainer.new()
+	_custom_event_listener_section.name = "CustomEventListenerSection"
+	_custom_event_listener_section.add_theme_constant_override("separation", 6)
+	_custom_event_listener_section.hide()
+	_node_form.add_child(_custom_event_listener_section)
+
+	var custom_event_key_label := Label.new()
+	custom_event_key_label.text = "事件关键字"
+	custom_event_key_label.theme_type_variation = &"SectionTitle"
+	custom_event_key_label.add_theme_font_size_override("font_size", 12)
+	_custom_event_listener_section.add_child(custom_event_key_label)
+
+	_custom_event_key = LineEdit.new()
+	_custom_event_key.name = "ListenCustomEventKeyInput"
+	_custom_event_key.placeholder_text = "输入自定义事件关键字"
+	_custom_event_key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_custom_event_key.text_submitted.connect(func(_t: String) -> void: _apply_config())
+	_custom_event_listener_section.add_child(_custom_event_key)
+
+	var custom_event_hint := Label.new()
+	custom_event_hint.text = "开放字符串关键字，无需在图事件中预声明；与 Timeline 自定义事件区间、帧事件及脚本 send_event 匹配。"
+	custom_event_hint.theme_type_variation = &"TimelineMutedLabel"
+	custom_event_hint.add_theme_font_size_override("font_size", 11)
+	custom_event_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_custom_event_listener_section.add_child(custom_event_hint)
+
+	var custom_event_timing_label := Label.new()
+	custom_event_timing_label.text = "监听时机"
+	custom_event_timing_label.theme_type_variation = &"SectionTitle"
+	custom_event_timing_label.add_theme_font_size_override("font_size", 12)
+	_custom_event_listener_section.add_child(custom_event_timing_label)
+
+	_custom_event_timing_select = OptionButton.new()
+	_custom_event_timing_select.name = "ListenCustomEventTimingSelect"
+	_custom_event_timing_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for entry in CUSTOM_EVENT_TIMING_OPTIONS:
+		var idx := _custom_event_timing_select.item_count
+		_custom_event_timing_select.add_item(String(entry.label))
+		_custom_event_timing_select.set_item_metadata(idx, String(entry.id))
+	_custom_event_timing_select.item_selected.connect(_on_custom_event_listener_changed)
+	_custom_event_listener_section.add_child(_custom_event_timing_select)
+
 	_form_status = Label.new()
 	_form_status.name = "NodeFormStatus"
 	_form_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -535,15 +779,10 @@ func _restore_reparent_view() -> void:
 func _hide_popups() -> void:
 	if is_instance_valid(_node_menu): _node_menu.hide()
 	if is_instance_valid(_field_drop_menu): _field_drop_menu.hide()
-	if is_instance_valid(_type):
-		var type_popup := _type.get_popup()
-		if is_instance_valid(type_popup): type_popup.hide()
-	if is_instance_valid(_palette):
-		var palette_popup := _palette.get_popup()
-		if is_instance_valid(palette_popup): palette_popup.hide()
-	if is_instance_valid(_action_preset):
-		var action_popup := _action_preset.get_popup()
-		if is_instance_valid(action_popup): action_popup.hide()
+	for opt: OptionButton in [_type, _palette, _action_preset, _input_action_select, _input_mode_select, _tag_select, _tag_phase_select, _custom_event_timing_select]:
+		if is_instance_valid(opt):
+			var popup: PopupMenu = opt.get_popup()
+			if is_instance_valid(popup): popup.hide()
 	if is_instance_valid(canvas) and is_instance_valid(canvas._port_hint):
 		canvas._port_hint.hide()
 
@@ -598,6 +837,9 @@ func set_graph(graph: Resource, board: Resource, context: String = "") -> void:
 			_key.editable = false
 			_value.editable = false
 			_type.disabled = true
+		if _custom_event_key != null:
+			_custom_event_key.text = ""
+			_custom_event_key.editable = false
 	document = graph
 	schema = board
 	if canvas == null: return
@@ -672,6 +914,67 @@ func _port_tooltip(type: int, has_default: bool = false, default_value: Variant 
 		text += "\n" + extra_hint
 	return text
 
+func _is_entry_like(node_type: String) -> bool:
+	return node_type == "entry" or node_type in LISTENER_KINDS
+
+func _node_summary(source: Dictionary) -> String:
+	var node_type := String(source.get("type", ""))
+	var config: Dictionary = source.get("config", {}) if source.get("config", {}) is Dictionary else {}
+	match node_type:
+		"listen_input":
+			var action_id := String(config.get("action", "")).strip_edges()
+			var action_label := "未选择按键"
+			if not action_id.is_empty():
+				if InputMapping.has_action(StringName(action_id)):
+					action_label = InputMapping.get_action_display_name(StringName(action_id))
+				else:
+					action_label = "未知按键(%s)" % action_id
+			var mode := String(config.get("mode", "pressed"))
+			var mode_label := String(INPUT_MODE_LABELS.get(mode, mode))
+			if mode == "hold":
+				var hold_sec := float(config.get("hold_seconds", DEFAULT_HOLD_SECONDS))
+				return "%s · %s %.2fs" % [action_label, mode_label, hold_sec]
+			return "%s · %s" % [action_label, mode_label]
+		"listen_tag":
+			var tag_id := String(config.get("tag_id", "")).strip_edges()
+			var tag_label := "未选择 Tag"
+			if not tag_id.is_empty():
+				var resolved := TagBridge.tag_name(StringName(tag_id))
+				tag_label = resolved if not resolved.is_empty() else "失效 Tag"
+			var phase := String(config.get("phase", "added"))
+			var phase_label := String(TAG_PHASE_LABELS.get(phase, phase))
+			return "%s · %s" % [tag_label, phase_label]
+		"listen_custom_event":
+			var event_key := String(config.get("event_key", "")).strip_edges()
+			var key_label := event_key if not event_key.is_empty() else "未填写关键字"
+			var timing := String(config.get("timing", "begin"))
+			var timing_label := String(CUSTOM_EVENT_TIMING_SHORT.get(timing, timing))
+			return "%s · %s" % [key_label, timing_label]
+	return str(config.get("key", config.get("event", config.get("action", config.get("value", "")))))
+
+func _node_title(source: Dictionary) -> String:
+	var kind_index := KINDS.find(String(source.get("type", "")))
+	var summary := _node_summary(source)
+	return (NAMES[kind_index] if kind_index >= 0 else "未知节点") + (" · " + summary if not summary.is_empty() else "")
+
+func refresh_external_catalogs() -> void:
+	if document == null or not is_instance_valid(canvas):
+		return
+	for node_name in _ports:
+		var ports: Dictionary = _ports[node_name]
+		var source := _node(String(ports.get("id", "")))
+		if source.is_empty():
+			continue
+		var gn := canvas.get_node_or_null(NodePath(String(node_name))) as GraphNode
+		if gn == null:
+			continue
+		gn.title = _node_title(source)
+	if not selected_id.is_empty():
+		var selected_node := _node(selected_id)
+		if not selected_node.is_empty() and String(selected_node.get("type", "")) in ["listen_input", "listen_tag"]:
+			var drawer_open: bool = is_instance_valid(config_drawer) and config_drawer.is_open() and config_drawer.get_content() == _node_form
+			_select(selected_id, drawer_open)
+
 func _rebuild() -> void:
 	_rebuild_generation += 1
 	var generation := _rebuild_generation
@@ -701,14 +1004,13 @@ func _rebuild() -> void:
 		var source: Dictionary = document.nodes[index]
 		var node := GraphNode.new()
 		node.name = "N%s" % index
-		var kind_index := KINDS.find(source.type)
 		var config: Dictionary = source.get("config", {})
-		var summary := str(config.get("key", config.get("event", config.get("action", config.get("value", "")))))
-		node.title = (NAMES[kind_index] if kind_index >= 0 else "未知节点") + (" · " + summary if not summary.is_empty() else "")
+		node.title = _node_title(source)
 		node.tooltip_text = "节点标识：" + String(source.id)
 		node.position_offset = source.get("position", Vector2(60 + index * 190, 80 + (index % 3) * 100))
 		node.selected = String(source.id) == selected_id
 		var pure: bool = source.type in Compiler.PURE
+		var entry_like := _is_entry_like(String(source.type))
 		var output_types: Dictionary = {}
 		if pure:
 			output_types["value"] = compiler.resolve_output_type(source, fields, variables)
@@ -722,9 +1024,9 @@ func _rebuild() -> void:
 			rows.append({"left": "", "right": "value", "data": true})
 		else:
 			var exits: Array = ["true", "false"] if source.type == "branch" else ["success", "failure"] if source.type == "call" else ["out"]
-			if source.type != "entry": inputs.append("@in")
+			if not entry_like: inputs.append("@in")
 			for i in range(exits.size()):
-				rows.append({"left": "@in" if i == 0 and source.type != "entry" else "", "right": exits[i], "data": false})
+				rows.append({"left": "@in" if i == 0 and not entry_like else "", "right": exits[i], "data": false})
 				outputs.append(exits[i])
 		var input_types: Dictionary = {}
 		var input_keys := _display_inputs(source, resolved_inputs)
@@ -787,7 +1089,7 @@ func _rebuild() -> void:
 		if pure:
 			canvas.set_port_tooltip(node.name, 0, true, _port_tooltip(output_types.get("value", TYPE_NIL)))
 		canvas.add_child(node)
-		preload("res://addons/ability_editor/editor/node_style.gd").apply(node, "event" if source.type == "entry" else "control" if source.type == "branch" else "data" if pure else "business")
+		preload("res://addons/ability_editor/editor/node_style.gd").apply(node, "event" if entry_like else "control" if source.type == "branch" else "data" if pure else "business")
 		_ports[node.name] = {"id": String(source.id), "inputs": inputs, "outputs": outputs,
 			"input_types": input_types, "output_types": output_types}
 		node.node_selected.connect(_on_graph_node_selected.bind(String(source.id)))
@@ -1047,7 +1349,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			if vp != null: vp.set_input_as_handled()
 
 func _node_accent(node_type: String) -> Color:
-	if node_type == "entry": return WorkspaceTheme.BP_EVENT
+	if _is_entry_like(node_type): return WorkspaceTheme.BP_EVENT
 	if node_type == "branch": return WorkspaceTheme.BP_CONTROL
 	if node_type in Compiler.PURE: return WorkspaceTheme.BP_DATA
 	return WorkspaceTheme.BP_BUSINESS
@@ -1125,6 +1427,132 @@ func _format_key_hint(node_type: String, config: Dictionary = {}) -> String:
 					lines.append("提示：覆盖融合时长/覆盖融合曲线不连线（或 < 0）时，自动使用集中式动画融合配置表。")
 			return "\n".join(lines)
 	return ""
+
+func _select_option_by_metadata(option: OptionButton, expected: String) -> bool:
+	if not is_instance_valid(option): return false
+	for i in range(option.item_count):
+		if String(option.get_item_metadata(i)) == expected:
+			option.select(i)
+			return true
+	return false
+
+func _open_input_map_editor() -> void:
+	if Engine.has_meta(&"projectx_input_map_open_editor"):
+		var cb: Variant = Engine.get_meta(&"projectx_input_map_open_editor")
+		if cb is Callable and (cb as Callable).is_valid():
+			(cb as Callable).call()
+
+func _open_tag_manager() -> void:
+	TagBridge.open_manager()
+
+func _populate_input_action_options(current_action: String) -> void:
+	if not is_instance_valid(_input_action_select): return
+	_input_action_select.clear()
+	var actions := InputMapping.get_actions()
+	var normalized := current_action.strip_edges()
+	var selected_index := -1
+	if normalized.is_empty():
+		_input_action_select.add_item("请选择按键映射…")
+		_input_action_select.set_item_metadata(0, "")
+		_input_action_select.set_item_disabled(0, true)
+		selected_index = 0
+	for action in actions:
+		var action_id := String(action.get("id", ""))
+		if action_id.is_empty(): continue
+		var idx := _input_action_select.item_count
+		var label := InputMapping.format_action_with_bindings(StringName(action_id))
+		_input_action_select.add_item(label)
+		_input_action_select.set_item_metadata(idx, action_id)
+		_input_action_select.set_item_tooltip(idx, "%s (%s)" % [String(action.get("display_name", action_id)), action_id])
+		if action_id == normalized:
+			selected_index = idx
+	var missing_action := not normalized.is_empty() and selected_index < 0
+	if missing_action:
+		var idx := _input_action_select.item_count
+		_input_action_select.add_item("未知按键：%s" % normalized)
+		_input_action_select.set_item_metadata(idx, normalized)
+		_input_action_select.set_item_tooltip(idx, "按键映射表中未找到 ID：%s" % normalized)
+		selected_index = idx
+	if selected_index >= 0:
+		_input_action_select.select(selected_index)
+	if is_instance_valid(_input_action_warning):
+		if normalized.is_empty():
+			_input_action_warning.text = "请选择一个逻辑按键映射。"
+			_input_action_warning.visible = true
+		elif missing_action:
+			_input_action_warning.text = "按键映射「%s」不存在，请重新选择或在按键映射表中确认。" % normalized
+			_input_action_warning.visible = true
+		else:
+			_input_action_warning.text = ""
+			_input_action_warning.visible = false
+	if is_instance_valid(_input_map_button):
+		var open_cb: Variant = Engine.get_meta(&"projectx_input_map_open_editor") if Engine.has_meta(&"projectx_input_map_open_editor") else Callable()
+		_input_map_button.disabled = not (open_cb is Callable and (open_cb as Callable).is_valid())
+
+func _populate_tag_options(current_tag_id: String) -> void:
+	if not is_instance_valid(_tag_select): return
+	_tag_select.clear()
+	var available := TagBridge.is_available()
+	var normalized := current_tag_id.strip_edges()
+	var selected_index := -1
+	var warning_text := ""
+	_tag_select.disabled = not available
+	if not available:
+		var caption := "Tag 插件未启用（%s）" % normalized if not normalized.is_empty() else "Tag 插件未启用"
+		_tag_select.add_item(caption)
+		_tag_select.set_item_metadata(0, normalized)
+		_tag_select.select(0)
+		warning_text = "未启用 ProjectX Tags 插件，请安装并启用后配置托管 Tag。"
+	else:
+		var managed_tags := TagBridge.tags()
+		if normalized.is_empty():
+			var placeholder := "请选择 Tag…" if not managed_tags.is_empty() else "尚未配置 Tag"
+			_tag_select.add_item(placeholder)
+			_tag_select.set_item_metadata(0, "")
+			_tag_select.set_item_disabled(0, true)
+			selected_index = 0
+			if managed_tags.is_empty():
+				warning_text = "当前项目尚未配置托管 Tag，请点击「Tag 管理」新增。"
+		for entry in managed_tags:
+			var tid := String(entry.get("id", ""))
+			if tid.is_empty(): continue
+			var tname := String(entry.get("name", tid))
+			var idx := _tag_select.item_count
+			_tag_select.add_item(tname if not tname.is_empty() else tid)
+			_tag_select.set_item_metadata(idx, tid)
+			_tag_select.set_item_tooltip(idx, tid)
+			if tid == normalized:
+				selected_index = idx
+		if not normalized.is_empty() and selected_index < 0:
+			var idx := _tag_select.item_count
+			_tag_select.add_item("失效 Tag（%s）" % normalized)
+			_tag_select.set_item_metadata(idx, normalized)
+			_tag_select.set_item_tooltip(idx, "Tag ID：%s（已删除或不存在）" % normalized)
+			selected_index = idx
+			warning_text = "目标 Tag「%s」已失效或被删除，请重新选择或前往 Tag 管理检查。" % normalized
+		if selected_index >= 0:
+			_tag_select.select(selected_index)
+	if is_instance_valid(_tag_warning):
+		_tag_warning.text = warning_text
+		_tag_warning.visible = not warning_text.is_empty()
+	if is_instance_valid(_tag_manager_button):
+		var open_cb: Variant = Engine.get_meta(&"projectx_tags_open_manager") if Engine.has_meta(&"projectx_tags_open_manager") else Callable()
+		_tag_manager_button.disabled = not (available and open_cb is Callable and (open_cb as Callable).is_valid())
+
+func _on_input_listener_changed(_ignored: Variant = null) -> void:
+	if _syncing_form or selected_id.is_empty(): return
+	if is_instance_valid(_input_mode_select) and is_instance_valid(_input_hold_section):
+		var mode := String(_input_mode_select.get_item_metadata(_input_mode_select.selected)) if _input_mode_select.selected >= 0 else "pressed"
+		_input_hold_section.visible = (mode == "hold")
+	_apply_config()
+
+func _on_tag_listener_changed(_ignored: Variant = null) -> void:
+	if _syncing_form or selected_id.is_empty(): return
+	_apply_config()
+
+func _on_custom_event_listener_changed(_ignored: Variant = null) -> void:
+	if _syncing_form or selected_id.is_empty(): return
+	_apply_config()
 
 func _on_action_preset_selected(index: int) -> void:
 	if _syncing_form or selected_id.is_empty() or not is_instance_valid(_action_preset): return
@@ -1240,11 +1668,55 @@ func _select(id: String, open_drawer: bool = true) -> void:
 	if is_instance_valid(_branch_hint):
 		_branch_hint.visible = (node_type == "branch")
 
+	if is_instance_valid(_input_listener_section):
+		var is_input_listener := node_type == "listen_input"
+		_input_listener_section.visible = is_input_listener
+		if is_input_listener:
+			var mode := String(config.get("mode", "pressed"))
+			var hold_sec := float(config.get("hold_seconds", DEFAULT_HOLD_SECONDS))
+			if not is_finite(hold_sec) or hold_sec <= 0.0:
+				hold_sec = DEFAULT_HOLD_SECONDS
+			_syncing_form = true
+			_populate_input_action_options(String(config.get("action", "")))
+			if not _select_option_by_metadata(_input_mode_select, mode):
+				_select_option_by_metadata(_input_mode_select, "pressed")
+				mode = "pressed"
+			if is_instance_valid(_input_hold_spin):
+				_input_hold_spin.set_value_no_signal(clampf(hold_sec, _input_hold_spin.min_value, _input_hold_spin.max_value))
+			_syncing_form = false
+			if is_instance_valid(_input_hold_section):
+				_input_hold_section.visible = (mode == "hold")
+
+	if is_instance_valid(_tag_listener_section):
+		var is_tag_listener := node_type == "listen_tag"
+		_tag_listener_section.visible = is_tag_listener
+		if is_tag_listener:
+			var phase := String(config.get("phase", "added"))
+			_syncing_form = true
+			_populate_tag_options(String(config.get("tag_id", "")))
+			if not _select_option_by_metadata(_tag_phase_select, phase):
+				_select_option_by_metadata(_tag_phase_select, "added")
+			_syncing_form = false
+
+	if is_instance_valid(_custom_event_listener_section):
+		var is_custom_event := node_type == "listen_custom_event"
+		_custom_event_listener_section.visible = is_custom_event
+		if is_instance_valid(_custom_event_key):
+			_custom_event_key.editable = is_custom_event
+		if is_custom_event:
+			var timing := String(config.get("timing", "begin"))
+			_syncing_form = true
+			if is_instance_valid(_custom_event_key):
+				_custom_event_key.text = String(config.get("event_key", ""))
+			if not _select_option_by_metadata(_custom_event_timing_select, timing):
+				_select_option_by_metadata(_custom_event_timing_select, "begin")
+			_syncing_form = false
+
 	if is_instance_valid(_apply_button):
-		_apply_button.visible = _key.editable or _value.editable or not _type.disabled
+		_apply_button.visible = _key.editable or _value.editable or not _type.disabled or node_type in LISTENER_KINDS
 
 	if open_drawer and is_instance_valid(config_drawer):
-		var summary := str(config.get("key", config.get("event", config.get("action", config.get("value", "")))))
+		var summary := _node_summary(node)
 		var drawer_title := kind_label + (" · " + summary if not summary.is_empty() else "")
 		var drawer_subtitle := "节点类型：%s" % node_type
 		config_drawer.open_content(drawer_title, drawer_subtitle, _node_form, _node_accent(node_type), false)
@@ -1264,6 +1736,15 @@ func add_node() -> void:
 	var config := {}
 	match kind:
 		"entry", "emit": config.event = "enter" if kind == "entry" else "event"
+		"listen_input": config = {"action": String(InputMapping.default_action_id()), "mode": "pressed", "hold_seconds": DEFAULT_HOLD_SECONDS}
+		"listen_tag":
+			var default_tag_id := ""
+			if TagBridge.is_available():
+				var all_tags := TagBridge.tags()
+				if not all_tags.is_empty():
+					default_tag_id = String(all_tags[0].get("id", ""))
+			config = {"tag_id": default_tag_id, "phase": "added"}
+		"listen_custom_event": config = {"event_key": "custom_event", "timing": "begin"}
 		"constant": config.value = 0
 		"read", "write", "variable", "set_variable": config.key = "field"
 		"argument": config = {"key": "delta", "value_type": TYPE_FLOAT}
@@ -1301,6 +1782,42 @@ func _apply_config() -> void:
 			"entry", "emit": config.event = _key.text.strip_edges()
 			"read", "write", "variable", "set_variable", "argument": config.key = _key.text.strip_edges()
 			"call": config.action = _key.text.strip_edges()
+			"listen_input":
+				if is_instance_valid(_input_hold_spin):
+					_input_hold_spin.apply()
+				var selected_action := ""
+				if is_instance_valid(_input_action_select) and _input_action_select.selected >= 0:
+					selected_action = String(_input_action_select.get_item_metadata(_input_action_select.selected))
+				var selected_mode := "pressed"
+				if is_instance_valid(_input_mode_select) and _input_mode_select.selected >= 0:
+					selected_mode = String(_input_mode_select.get_item_metadata(_input_mode_select.selected))
+				var prev_hold := float(original_config.get("hold_seconds", DEFAULT_HOLD_SECONDS))
+				var hold_sec := float(_input_hold_spin.value) if is_instance_valid(_input_hold_spin) else prev_hold
+				if selected_mode == "hold" and (not is_finite(hold_sec) or hold_sec <= 0.0):
+					_set_form_error("长按时长必须大于 0 秒")
+					return
+				config["action"] = selected_action
+				config["mode"] = selected_mode
+				if original_config.has("hold_seconds") and is_equal_approx(prev_hold, hold_sec):
+					config["hold_seconds"] = original_config["hold_seconds"]
+				else:
+					config["hold_seconds"] = snappedf(maxf(0.01, hold_sec), 0.001)
+			"listen_tag":
+				var selected_tag := ""
+				if is_instance_valid(_tag_select) and _tag_select.selected >= 0:
+					selected_tag = String(_tag_select.get_item_metadata(_tag_select.selected))
+				var selected_phase := "added"
+				if is_instance_valid(_tag_phase_select) and _tag_phase_select.selected >= 0:
+					selected_phase = String(_tag_phase_select.get_item_metadata(_tag_phase_select.selected))
+				config["tag_id"] = selected_tag
+				config["phase"] = selected_phase
+			"listen_custom_event":
+				var event_key := _custom_event_key.text.strip_edges() if is_instance_valid(_custom_event_key) else ""
+				var selected_timing := "begin"
+				if is_instance_valid(_custom_event_timing_select) and _custom_event_timing_select.selected >= 0:
+					selected_timing = String(_custom_event_timing_select.get_item_metadata(_custom_event_timing_select.selected))
+				config["event_key"] = event_key
+				config["timing"] = selected_timing
 		if node.type in ["argument", "add", "less", "equal"]: config.value_type = type
 		if config != original_config:
 			node.config = config

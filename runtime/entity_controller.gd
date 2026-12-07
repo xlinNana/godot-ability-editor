@@ -395,7 +395,7 @@ func set_feedback(values: Dictionary) -> bool:
 	return true
 
 
-func step(delta: float, feedback: Dictionary = {}, events: Array[StringName] = [], pressed_inputs: Array[StringName] = []) -> bool:
+func step(delta: float, feedback: Dictionary = {}, events: Array[StringName] = [], pressed_inputs: Array[StringName] = [], released_inputs: Array[StringName] = []) -> bool:
 	if fsm == null or not fsm.running: return false
 	if not _pending_hot_reload.is_empty() and can_apply_hot_reload_now():
 		var pending := _pending_hot_reload
@@ -405,22 +405,24 @@ func step(delta: float, feedback: Dictionary = {}, events: Array[StringName] = [
 		if cb is Callable and (cb as Callable).is_valid():
 			(cb as Callable).call(reload_res)
 	if not _begin_operation(&"step"): return false
-	var advanced := _step_session(delta, feedback, events, pressed_inputs)
+	var advanced := _step_session(delta, feedback, events, pressed_inputs, released_inputs)
 	var completed := _end_operation()
 	return advanced and completed
 
 
-func _step_session(delta: float, feedback: Dictionary, events: Array[StringName], pressed_inputs: Array[StringName]) -> bool:
+func _step_session(delta: float, feedback: Dictionary, events: Array[StringName], pressed_inputs: Array[StringName], released_inputs: Array[StringName]) -> bool:
 	if not is_finite(delta) or delta < 0.0: return _fail_running("Invalid entity physics delta")
 	if not set_feedback(feedback):
 		stop(&"execution_error")
 		return false
+	for action in pressed_inputs:
+		fsm.press_input(action)
+	for action in released_inputs:
+		fsm.release_input(action)
 	if blueprint_host != null and not blueprint_host.update(delta): return _fail_running(blueprint_host.last_error)
 	if _stop_requested: return false
 	for event in events:
 		if not fsm.send_event(event): return _fail_running(context.error_message)
-	for action in pressed_inputs:
-		fsm.press_input(action)
 	_inside_runner = true
 	fsm.advance(delta)
 	_inside_runner = false
@@ -471,6 +473,16 @@ func send_event(name: StringName, payload: Dictionary = {}, execution_id: int = 
 
 func press_input(action: StringName) -> bool:
 	return fsm != null and fsm.press_input(action)
+
+
+func release_input(action: StringName) -> bool:
+	return fsm != null and fsm.release_input(action)
+
+
+func send_custom_event(event_key: StringName, timing: StringName = &"begin") -> bool:
+	if blueprint_host == null or not blueprint_host.has_method("enqueue_custom_event"):
+		return false
+	return bool(blueprint_host.enqueue_custom_event(event_key, timing))
 
 
 func set_playback_speed_scale(scale: float) -> bool:

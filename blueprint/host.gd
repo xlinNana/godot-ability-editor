@@ -99,13 +99,40 @@ func update(delta: float, physics: bool = true) -> bool:
 	if not is_finite(delta) or delta < 0:
 		_fail("Invalid blueprint delta")
 		return false
-	if not blackboard.import_feedback(_context.parameters):
+	if _context != null and not blackboard.import_feedback(_context.parameters):
 		_fail(blackboard.last_error)
 		return false
-	var name := "physics" if physics else "frame"
-	_dispatch(name, {"delta": delta}, 0)
-	flush()
-	blackboard.publish(_context.parameters)
+	if physics and _context != null:
+		if _context.has_method("take_blueprint_input_events"):
+			var input_events: Array = _context.take_blueprint_input_events()
+			for ev in input_events:
+				var action := StringName(ev.get("action", &""))
+				var mode_str := String(ev.get("mode", ""))
+				if mode_str == "released":
+					for receiver in _all_receivers():
+						if receiver != null and receiver.active:
+							receiver.reset_hold_state(action)
+				if not _enqueue_input_event(action, mode_str):
+					break
+		if last_error.is_empty() and not _stopped:
+			flush()
+		if last_error.is_empty() and not _stopped and _context.has_method("held_inputs"):
+			var held: Dictionary = _context.held_inputs()
+			for receiver in _all_receivers():
+				if receiver == null or not receiver.active: continue
+				var triggered: Array[Dictionary] = receiver.step_hold_listeners(delta, held)
+				for listener in triggered:
+					if not receiver.active or _stopped or not last_error.is_empty(): break
+					_run_node(receiver, int(listener.node_index), "input:%s:hold" % String(listener.action))
+				if _stopped or not last_error.is_empty(): break
+		if last_error.is_empty() and not _stopped:
+			_dispatch("physics", {"delta": delta}, 0)
+			flush()
+	else:
+		var name := "physics" if physics else "frame"
+		_dispatch(name, {"delta": delta}, 0)
+		flush()
+	if _context != null: blackboard.publish(_context.parameters)
 	return last_error.is_empty()
 
 func send_event(name: StringName, payload: Dictionary = {}, target_execution: int = 0, expected_session: int = -1, target_activation: int = 0) -> bool:
@@ -123,20 +150,60 @@ func send_event(name: StringName, payload: Dictionary = {}, target_execution: in
 	if _queue.size() >= maxi(1, event_budget):
 		_fail("Blueprint event queue overflow")
 		return false
-	_queue.append({"name": String(name), "payload": payload.duplicate(true), "execution": target_execution, "session": session, "activation": target_activation})
+	_queue.append({"kind": "event", "name": String(name), "payload": payload.duplicate(true), "execution": target_execution, "session": session, "activation": target_activation})
+	return true
+
+func enqueue_tag_change(tag_id: StringName, phase: StringName) -> bool:
+	if _stopped or tag_id.is_empty(): return false
+	var phase_str := String(phase)
+	if phase_str not in Compiler.TAG_PHASES: return false
+	if _queue.size() >= maxi(1, event_budget):
+		_fail("Blueprint event queue overflow")
+		return false
+	_queue.append({"kind": "tag", "tag_id": tag_id, "phase": phase_str, "session": session})
+	return true
+
+func enqueue_custom_event(event_key: StringName, timing: StringName) -> bool:
+	if _stopped: return false
+	var key_str := String(event_key).strip_edges()
+	if key_str.is_empty(): return false
+	var timing_str := String(timing)
+	if timing_str not in Compiler.CUSTOM_EVENT_TIMINGS: return false
+	if _queue.size() >= maxi(1, event_budget):
+		_fail("Blueprint event queue overflow")
+		return false
+	_queue.append({"kind": "custom_event", "event_key": StringName(key_str), "timing": timing_str, "session": session})
+	return true
+
+func _enqueue_input_event(action: StringName, mode: String) -> bool:
+	if _stopped or action.is_empty() or mode not in Compiler.INPUT_MODES: return false
+	if _queue.size() >= maxi(1, event_budget):
+		_fail("Blueprint event queue overflow")
+		return false
+	_queue.append({"kind": "input", "action": action, "mode": mode, "session": session})
 	return true
 
 func flush() -> void:
 	if _dispatching or _stopped: return
 	_dispatching = true
 	var count := 0
-	while not _queue.is_empty() and last_error.is_empty():
+	while not _queue.is_empty() and last_error.is_empty() and not _stopped:
 		if count >= maxi(1, event_budget):
 			_fail("Blueprint event dispatch budget exceeded")
 			break
 		var event: Dictionary = _queue.pop_front()
 		count += 1
-		if event.session == session: _dispatch(event.name, event.payload, event.execution, event.activation)
+		if int(event.get("session", -1)) != session: continue
+		var kind := String(event.get("kind", "event"))
+		match kind:
+			"event":
+				_dispatch(String(event.name), event.payload, int(event.execution), int(event.activation))
+			"input":
+				_dispatch_input(StringName(event.action), String(event.mode))
+			"tag":
+				_dispatch_tag(StringName(event.tag_id), String(event.phase))
+			"custom_event":
+				_dispatch_custom_event(StringName(event.event_key), String(event.timing))
 	_dispatching = false
 	if _context != null: blackboard.publish(_context.parameters)
 
@@ -235,17 +302,36 @@ func apply_compiled_reload(compiled: Dictionary, new_schema: Resource = null, ro
 			end_interval(token, &"hot_reload_removed")
 	var valid_queue: Array[Dictionary] = []
 	for queued in _queue:
-		var ev_name: String = str(queued.get("name", ""))
-		if not _events.has(ev_name): continue
-		var sig: Dictionary = _events[ev_name]
-		var payload: Dictionary = queued.get("payload", {})
-		if payload.size() != sig.size(): continue
-		var ok := true
-		for key in sig:
-			if not Types.matches(payload.get(key), sig[key]):
-				ok = false
-				break
-		if ok: valid_queue.append(queued)
+		if int(queued.get("session", -1)) != session: continue
+		var kind := String(queued.get("kind", "event"))
+		match kind:
+			"event":
+				var ev_name: String = str(queued.get("name", ""))
+				if not _events.has(ev_name): continue
+				var sig: Dictionary = _events[ev_name]
+				var payload: Dictionary = queued.get("payload", {})
+				if payload.size() != sig.size(): continue
+				var ok := true
+				for key in sig:
+					if not Types.matches(payload.get(key), sig[key]):
+						ok = false
+						break
+				if ok: valid_queue.append(queued)
+			"input":
+				var action := StringName(queued.get("action", &""))
+				var mode := String(queued.get("mode", ""))
+				if not action.is_empty() and mode in Compiler.INPUT_MODES:
+					valid_queue.append(queued)
+			"tag":
+				var tag_id := StringName(queued.get("tag_id", &""))
+				var phase := String(queued.get("phase", ""))
+				if not tag_id.is_empty() and phase in Compiler.TAG_PHASES:
+					valid_queue.append(queued)
+			"custom_event":
+				var event_key := StringName(String(queued.get("event_key", &"")).strip_edges())
+				var timing := String(queued.get("timing", ""))
+				if not event_key.is_empty() and timing in Compiler.CUSTOM_EVENT_TIMINGS:
+					valid_queue.append(queued)
 	_queue = valid_queue
 	if _context != null:
 		blackboard.publish(_context.parameters)
@@ -363,6 +449,11 @@ func _create(id: StringName, execution: int) -> RefCounted:
 		"runner_id": _runner.get_instance_id(), "execution_id": execution, "graph_id": id}, send_event)
 	return instance
 
+func _all_receivers() -> Array:
+	var receivers: Array = _action_receivers()
+	if _role != null: receivers.push_front(_role)
+	return receivers
+
 func _dispatch(name: String, payload: Dictionary, execution: int, activation: int = 0) -> void:
 	# Snapshot prevents callbacks from delivering this event to newly entered graphs.
 	var receivers: Array = _action_receivers()
@@ -372,12 +463,49 @@ func _dispatch(name: String, payload: Dictionary, execution: int, activation: in
 		if execution != 0 and receiver.identity.execution_id != execution: continue
 		if activation != 0 and receiver.identity.get("activation", 0) != activation: continue
 		_run(receiver, name, payload)
-		if not last_error.is_empty(): break
+		if _stopped or not last_error.is_empty(): break
+
+func _dispatch_input(action: StringName, mode: String) -> void:
+	var trace_label := "input:%s:%s" % [String(action), mode]
+	for receiver in _all_receivers():
+		if receiver == null or not receiver.active: continue
+		for listener in receiver.matching_input_listeners(action, mode):
+			if not receiver.active or _stopped or not last_error.is_empty(): break
+			_run_node(receiver, int(listener.node_index), trace_label)
+		if _stopped or not last_error.is_empty(): break
+
+func _dispatch_tag(tag_id: StringName, phase: String) -> void:
+	var trace_label := "tag:%s:%s" % [String(tag_id), phase]
+	for receiver in _all_receivers():
+		if receiver == null or not receiver.active: continue
+		for listener in receiver.matching_tag_listeners(tag_id, phase):
+			if not receiver.active or _stopped or not last_error.is_empty(): break
+			_run_node(receiver, int(listener.node_index), trace_label)
+		if _stopped or not last_error.is_empty(): break
+
+func _dispatch_custom_event(event_key: StringName, timing: String) -> void:
+	var trace_label := "custom_event:%s:%s" % [String(event_key), timing]
+	for receiver in _all_receivers():
+		if receiver == null or not receiver.active: continue
+		for listener in receiver.matching_custom_event_listeners(event_key, timing):
+			if not receiver.active or _stopped or not last_error.is_empty(): break
+			_run_node(receiver, int(listener.node_index), trace_label)
+		if _stopped or not last_error.is_empty(): break
 
 func _run(instance: RefCounted, event: String, payload: Dictionary = {}) -> void:
 	var was_dispatching := _dispatching
 	_dispatching = true
 	var result: Dictionary = instance.execute(event, payload)
+	_dispatching = was_dispatching
+	if not result.ok:
+		_fail(result.error)
+		return
+	if _context != null: blackboard.publish(_context.parameters)
+
+func _run_node(instance: RefCounted, node_index: int, trace_event: String) -> void:
+	var was_dispatching := _dispatching
+	_dispatching = true
+	var result: Dictionary = instance.execute_node(node_index, trace_event)
 	_dispatching = was_dispatching
 	if not result.ok:
 		_fail(result.error)

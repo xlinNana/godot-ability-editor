@@ -250,6 +250,11 @@ func refresh_view() -> void:
 	queue_redraw()
 
 
+func refresh_external_catalogs() -> void:
+	if is_instance_valid(editor) and editor.has_method("refresh_external_catalogs"):
+		editor.refresh_external_catalogs()
+
+
 func set_reload_enabled(enabled: bool) -> void:
 	if is_instance_valid(_reload_button):
 		_reload_button.disabled = not enabled
@@ -269,7 +274,7 @@ func set_status(message: String, is_error: bool = false) -> void:
 
 func _focused_line_edits() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
-	for field in [editor._name, editor._key, editor._value]:
+	for field in [editor._name, editor._key, editor._value, editor._custom_event_key]:
 		if not is_instance_valid(field) or not field.has_focus(): continue
 		result.append({"control": field, "text": field.text, "caret": field.caret_column,
 			"from": field.get_selection_from_column(), "to": field.get_selection_to_column()})

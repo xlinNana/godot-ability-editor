@@ -15,6 +15,7 @@ var _busy: bool = false
 var _event_sink: Callable
 var _trace_seq: int = 0
 var _trace: Dictionary = {}
+var _hold_states: Dictionary = {}
 
 func setup(program: Dictionary, board: RefCounted, actions: Dictionary, info: Dictionary = {}, event_sink: Callable = Callable()) -> void:
 	_program = program.duplicate(true)
@@ -24,6 +25,7 @@ func setup(program: Dictionary, board: RefCounted, actions: Dictionary, info: Di
 	_event_sink = event_sink
 	_variables.clear()
 	for key in _program.variables: _variables[key] = _program.variables[key].default
+	_hold_states.clear()
 	_trace_seq = 0
 	_trace = {"graph_id": String(_program.get("id", "")), "last_event": "", "last_exec_msec": 0,
 		"last_node_id": "", "exec_seq": 0, "nodes": {}, "flow_edges": {}, "data_edges": {}}
@@ -34,6 +36,7 @@ func hot_swap_program(program: Dictionary, board: RefCounted = null, actions: Di
 	if _busy or not active: return false
 	if program.is_empty(): return false
 	var old_vars := _variables
+	var old_hold_states := _hold_states
 	_program = program.duplicate(true)
 	if board != null:
 		_board = board
@@ -47,6 +50,21 @@ func hot_swap_program(program: Dictionary, board: RefCounted = null, actions: Di
 		else:
 			next_vars[key] = decl.default
 	_variables = next_vars
+	var next_hold_states := {}
+	for listener in _listeners_bucket("input"):
+		if String(listener.get("mode", "")) != "hold":
+			continue
+		var node_id := String(listener.get("node_id", ""))
+		var action := StringName(listener.get("action", &""))
+		if old_hold_states.has(node_id):
+			var prev: Dictionary = old_hold_states[node_id]
+			if StringName(prev.get("action", &"")) == action:
+				next_hold_states[node_id] = {
+					"action": action,
+					"elapsed": float(prev.get("elapsed", 0.0)),
+					"triggered": bool(prev.get("triggered", false)),
+				}
+	_hold_states = next_hold_states
 	_trace = {"graph_id": String(_program.get("id", "")), "last_event": "", "last_exec_msec": 0,
 		"last_node_id": "", "exec_seq": _trace_seq, "nodes": {}, "flow_edges": {}, "data_edges": {}}
 	last_error = ""
@@ -59,6 +77,79 @@ func debug_trace() -> Dictionary:
 	if _trace.is_empty(): return {}
 	return _trace.duplicate(true)
 
+func reset_hold_state(action: StringName) -> void:
+	if action.is_empty(): return
+	for node_id in _hold_states.keys():
+		var state: Dictionary = _hold_states[node_id]
+		if StringName(state.get("action", &"")) == action:
+			state["elapsed"] = 0.0
+			state["triggered"] = false
+
+func step_hold_listeners(delta: float, held_actions: Dictionary) -> Array[Dictionary]:
+	var triggered_list: Array[Dictionary] = []
+	if not active: return triggered_list
+	for raw_listener in _listeners_bucket("input"):
+		if not raw_listener is Dictionary: continue
+		var listener: Dictionary = raw_listener
+		if String(listener.get("mode", "")) != "hold":
+			continue
+		var node_id := String(listener.get("node_id", ""))
+		var action := StringName(listener.get("action", &""))
+		var hold_seconds: float = float(listener.get("hold_seconds", 0.0))
+		if not _hold_states.has(node_id):
+			_hold_states[node_id] = {"action": action, "elapsed": 0.0, "triggered": false}
+		var state: Dictionary = _hold_states[node_id]
+		var is_held := held_actions.has(action) or held_actions.has(String(action))
+		if is_held:
+			if not bool(state.get("triggered", false)):
+				var elapsed: float = float(state.get("elapsed", 0.0)) + delta
+				state["elapsed"] = elapsed
+				var eps: float = minf(1e-6, hold_seconds * 1e-4)
+				if elapsed + eps >= hold_seconds:
+					state["triggered"] = true
+					triggered_list.append(listener)
+		else:
+			state["elapsed"] = 0.0
+			state["triggered"] = false
+	return triggered_list
+
+func matching_input_listeners(action: StringName, mode: String) -> Array[Dictionary]:
+	var matched: Array[Dictionary] = []
+	if not active: return matched
+	for raw_listener in _listeners_bucket("input"):
+		if not raw_listener is Dictionary: continue
+		var listener: Dictionary = raw_listener
+		if StringName(listener.get("action", &"")) == action and String(listener.get("mode", "")) == mode:
+			matched.append(listener)
+	return matched
+
+func matching_tag_listeners(tag_id: StringName, phase: String) -> Array[Dictionary]:
+	var matched: Array[Dictionary] = []
+	if not active: return matched
+	for raw_listener in _listeners_bucket("tag"):
+		if not raw_listener is Dictionary: continue
+		var listener: Dictionary = raw_listener
+		if StringName(listener.get("tag_id", &"")) == tag_id and String(listener.get("phase", "")) == phase:
+			matched.append(listener)
+	return matched
+
+func matching_custom_event_listeners(event_key: StringName, timing: String) -> Array[Dictionary]:
+	var matched: Array[Dictionary] = []
+	if not active: return matched
+	for raw_listener in _listeners_bucket("custom_event"):
+		if not raw_listener is Dictionary: continue
+		var listener: Dictionary = raw_listener
+		if StringName(listener.get("event_key", &"")) == event_key and String(listener.get("timing", "")) == timing:
+			matched.append(listener)
+	return matched
+
+func _listeners_bucket(key: String) -> Array:
+	if _program.is_empty(): return []
+	var listeners: Variant = _program.get("listeners")
+	if not listeners is Dictionary: return []
+	var items: Variant = listeners.get(key)
+	return items if items is Array else []
+
 func execute(event: String, payload: Dictionary = {}) -> Dictionary:
 	if _busy: return {"ok": false, "error": "Recursive blueprint entry", "emitted": []}
 	if not active: return {"ok": true, "emitted": []}
@@ -69,16 +160,27 @@ func execute(event: String, payload: Dictionary = {}) -> Dictionary:
 	for key in signature:
 		if not Types.matches(payload.get(key), signature[key]): return _failure("Event argument type mismatch: " + event)
 	if not _program.entries.has(event): return {"ok": true, "emitted": []}
+	return _execute_from_index(_program.entries[event], event, payload)
+
+func execute_node(start_index: int, trace_event: String) -> Dictionary:
+	if _busy: return {"ok": false, "error": "Recursive blueprint entry", "emitted": []}
+	if not active: return {"ok": true, "emitted": []}
+	last_error = ""
+	if _program.is_empty() or start_index < 0 or start_index >= _program.code.size():
+		return _failure("Invalid blueprint node index: %d" % start_index)
+	return _execute_from_index(start_index, trace_event, {})
+
+func _execute_from_index(start_index: int, trace_event: String, payload: Dictionary = {}) -> Dictionary:
 	_busy = true
 	var emitted: Array[Dictionary] = []
-	var index: int = _program.entries[event]
+	var index: int = start_index
 	var work := 0
 	var trace_now: int = 0
 	var trace_order: int = 0
 	if trace_enabled:
 		_trace_seq += 1
 		trace_now = Time.get_ticks_msec()
-		_trace["last_event"] = event
+		_trace["last_event"] = trace_event
 		_trace["last_exec_msec"] = trace_now
 		_trace["exec_seq"] = _trace_seq
 	while index >= 0 and last_error.is_empty():
@@ -87,13 +189,13 @@ func execute(event: String, payload: Dictionary = {}) -> Dictionary:
 		work += 1 + op.evaluation.size()
 		if work > maxi(1, instruction_budget):
 			last_error = "Instruction budget exceeded at " + String(op.id)
-			if trace_enabled: _record_trace_node(String(op.id), trace_now, trace_order, event, "", last_error)
+			if trace_enabled: _record_trace_node(String(op.id), trace_now, trace_order, trace_event, "", last_error)
 			break
 		for dependency in op.evaluation:
 			var node: Dictionary = _program.code[dependency]
 			var args := _inputs(node, values)
 			if not last_error.is_empty():
-				if trace_enabled: _record_trace_node(String(node.id), trace_now, trace_order, event, "", last_error)
+				if trace_enabled: _record_trace_node(String(node.id), trace_now, trace_order, trace_event, "", last_error)
 				break
 			var value: Variant
 			match node.type:
@@ -106,16 +208,16 @@ func execute(event: String, payload: Dictionary = {}) -> Dictionary:
 				"equal": value = args.a == args.b
 			if not Types.matches(value, node.value_type):
 				last_error = "Invalid computed value at " + String(node.id)
-				if trace_enabled: _record_trace_node(String(node.id), trace_now, trace_order, event, "", last_error)
+				if trace_enabled: _record_trace_node(String(node.id), trace_now, trace_order, trace_event, "", last_error)
 				break
 			values[dependency] = value
 			if trace_enabled:
-				_record_trace_node(String(node.id), trace_now, trace_order, event, _format_trace_value(value))
+				_record_trace_node(String(node.id), trace_now, trace_order, trace_event, _format_trace_value(value))
 				_record_data_edges(node, args, trace_now, trace_order)
 		if not last_error.is_empty(): break
 		var args := _inputs(op, values)
 		if not last_error.is_empty():
-			if trace_enabled: _record_trace_node(String(op.id), trace_now, trace_order, event, "", last_error)
+			if trace_enabled: _record_trace_node(String(op.id), trace_now, trace_order, trace_event, "", last_error)
 			break
 		if trace_enabled:
 			_record_data_edges(op, args, trace_now, trace_order)
@@ -144,7 +246,7 @@ func execute(event: String, payload: Dictionary = {}) -> Dictionary:
 		var next_index: int = op.next.get(port, -1)
 		if trace_enabled:
 			var op_id := String(op.id)
-			_record_trace_node(op_id, trace_now, trace_order, event, "", last_error)
+			_record_trace_node(op_id, trace_now, trace_order, trace_event, "", last_error)
 			_trace["last_node_id"] = op_id
 			if last_error.is_empty() and next_index >= 0:
 				var to_id := String(_program.code[next_index].id)

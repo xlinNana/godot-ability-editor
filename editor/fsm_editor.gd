@@ -2423,6 +2423,17 @@ func _add_tag_interval(row: int, frame: int) -> void:
 	_insert_interval(item, _clip.materialized_tracks(), "新增 Tag 区间")
 
 
+func _refresh_blueprint_external_catalogs() -> void:
+	if is_instance_valid(blueprint_page) and blueprint_page.has_method("refresh_external_catalogs"):
+		blueprint_page.refresh_external_catalogs()
+	if is_instance_valid(document_host) and "records" in document_host:
+		for record in document_host.records.values():
+			if record is Dictionary and record.get("kind") == "blueprint" and record.get("owner") == self:
+				var view: Variant = record.get("view")
+				if is_instance_valid(view) and view.has_method("refresh_external_catalogs"):
+					view.refresh_external_catalogs()
+
+
 func refresh_tag_catalog() -> void:
 	if is_instance_valid(timeline): timeline.queue_redraw()
 	if is_instance_valid(graph) and graph.has_method("refresh_cards"): graph.refresh_cards()
@@ -2430,6 +2441,7 @@ func refresh_tag_catalog() -> void:
 		document_host.property_panel.refresh_tags()
 	if is_instance_valid(_standalone_property_panel) and _standalone_property_panel.has_method("refresh_tags"):
 		_standalone_property_panel.refresh_tags()
+	_refresh_blueprint_external_catalogs()
 	if definition != null:
 		definition.emit_changed()
 		if is_instance_valid(_edges) and _edges.item_count == definition.transitions.size():
@@ -2449,6 +2461,7 @@ func refresh_input_map() -> void:
 		document_host.property_panel.refresh_input_map()
 	if is_instance_valid(_standalone_property_panel) and _standalone_property_panel.has_method("refresh_input_map"):
 		_standalone_property_panel.refresh_input_map()
+	_refresh_blueprint_external_catalogs()
 	if definition != null:
 		definition.emit_changed()
 		if is_instance_valid(_edges) and _edges.item_count == definition.transitions.size():
