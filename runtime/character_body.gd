@@ -2,9 +2,10 @@ class_name PXCharacterBody
 extends CharacterBody3D
 ## A physical actor driven by scene-supplied intent. Input ownership is external.
 
+const EntityPrefab = preload("res://addons/ability_editor/runtime/entity_prefab.gd")
 const Motor = preload("res://addons/ability_editor/runtime/character_motor.gd")
 
-@export var entity: PXEntityPrefab
+@export var entity: EntityPrefab
 @export var motor: Node
 @export var autostart: bool = true
 @export var automatic_physics: bool = true
@@ -45,7 +46,7 @@ func _restart_after_enter() -> void:
 
 func _resolve_components() -> void:
 	# Existing authored wrappers used these names before exported references existed.
-	if not is_instance_valid(entity): entity = get_node_or_null("Entity") as PXEntityPrefab
+	if not is_instance_valid(entity): entity = get_node_or_null("Entity") as EntityPrefab
 	if not is_instance_valid(motor): motor = get_node_or_null("Locomotion")
 
 
