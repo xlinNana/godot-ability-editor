@@ -7,13 +7,16 @@ const CameraView = preload("res://addons/ability_editor/editor/preview_camera_vi
 const ProfileRig = preload("res://addons/ability_editor/animation/profile_character_rig.gd")
 const Signature = preload("res://addons/ability_editor/editor/document_signature.gd")
 const Log = preload("res://addons/ability_editor/core/px_log.gd")
+const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
 const EMPTY_STATUS := "选择动作进行无副作用预览"
 const CAMERA_HELP := "左键旋转 · 中键平移 · 滚轮缩放 · 右键 + WASD / QE 自由移动\nShift 加速 · Ctrl 慢速 · 右键时滚轮调速 · F 聚焦 · Esc 释放相机"
 var entity_profile: Resource
 
 signal frame_changed(frame: float)
+signal playback_changed(is_playing: bool)
 var minimum_view_size := Vector2(300, 260)
 var compact_mode: bool = false
+var clean_stage_mode: bool = false
 var stage_scene: PackedScene = StageScene
 var show_root_motion_toggle: bool = false
 var root_motion_enabled: bool = true
@@ -33,6 +36,10 @@ var _reset_button: Button
 var _root_motion_button: Button
 var _behavior_preview_button: Button
 var _tools: Control
+var _tools_margin: MarginContainer
+var _stage_host: Control
+var _stage_overlay_corner: MarginContainer
+var _error_banner: PanelContainer
 var _binding: Array = []
 var _world: Node3D
 var _rig_kind: String = ""
@@ -50,6 +57,9 @@ var _overlay_wire_instance: MeshInstance3D
 var _overlay_fill_root: Node3D
 var _overlay_fill_pool: Array[Dictionary] = []
 var _last_root_motion_yaw: float = 0.0
+var _last_emitted_playing: bool = false
+static var _dot_tex_active: Texture2D
+static var _dot_tex_inactive: Texture2D
 
 
 func _is_root_motion_toggle_shown() -> bool:
@@ -93,6 +103,7 @@ func configure_stage(scene: PackedScene, enable_root_motion_toggle: bool = false
 	_ensure_root_motion_button()
 	_ensure_behavior_preview_button()
 	_apply_compact_mode()
+	_apply_stage_mode()
 	_apply_root_motion_transform()
 	_update_root_motion_button()
 	_update_behavior_preview_button()
@@ -142,6 +153,7 @@ func _ensure_adapter_bound() -> bool:
 	if not rig.adapter.begin_action(clip, blend_space, preview_parameters, {}, false):
 		_set_status(rig.adapter.last_error, true)
 		playing = false
+		_emit_playback_state_if_changed()
 		return false
 	var target_frame := clampf(frame, 0.0, clip.total_frames)
 	frame = target_frame
@@ -149,6 +161,7 @@ func _ensure_adapter_bound() -> bool:
 	if not rig.adapter.sample(frame, _time, preview_parameters):
 		_set_status(rig.adapter.last_error, true)
 		playing = false
+		_emit_playback_state_if_changed()
 		return false
 	_apply_root_motion_transform()
 	rig.update_visuals()
@@ -162,6 +175,7 @@ func _ensure_scene() -> bool:
 		_ensure_root_motion_button()
 		_ensure_behavior_preview_button()
 		_ensure_compact_tools()
+		_apply_stage_mode()
 		return false
 	# Hot reload replaces only disposable children, preserving the FSM draft.
 	for child in get_children():
@@ -171,17 +185,31 @@ func _ensure_scene() -> bool:
 	_help = null
 	_root_motion_button = null
 	_behavior_preview_button = null
+	_tools = null
+	_tools_margin = null
+	_stage_host = null
+	_stage_overlay_corner = null
+	_error_banner = null
 	_overlay_wire_mesh = null
 	_overlay_wire_instance = null
 	_overlay_fill_root = null
 	_overlay_fill_pool.clear()
 	_rig_kind = ""
 	_binding.clear()
+	_stage_host = Control.new()
+	_stage_host.name = "PreviewStageHost"
+	_stage_host.custom_minimum_size = minimum_view_size
+	_stage_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stage_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_stage_host.clip_contents = true
+	add_child(_stage_host)
 	_view = CameraView.new()
 	_view.name = "CameraViewport"
 	_view.custom_minimum_size = minimum_view_size
+	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	add_child(_view)
+	_stage_host.add_child(_view)
+	_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_viewport = SubViewport.new()
 	_viewport.name = "TemporaryWorld"
 	_viewport.size = Vector2i(400, 320)
@@ -200,12 +228,43 @@ func _ensure_scene() -> bool:
 		_view.default_distance_scale = _stage.default_camera_distance_scale
 	_view.focus_requested.connect(focus_character)
 	_viewport.size_changed.connect(_view.viewport_resized)
+	_stage_overlay_corner = MarginContainer.new()
+	_stage_overlay_corner.name = "PreviewCornerOverlay"
+	_stage_overlay_corner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stage_overlay_corner.add_theme_constant_override("margin_right", 12)
+	_stage_overlay_corner.add_theme_constant_override("margin_bottom", 10)
+	_stage_overlay_corner.visible = false
+	_stage_host.add_child(_stage_overlay_corner)
+	_stage_overlay_corner.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	_stage_overlay_corner.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_stage_overlay_corner.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_error_banner = PanelContainer.new()
+	_error_banner.name = "PreviewErrorBanner"
+	_error_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_error_banner.add_theme_stylebox_override("panel", WorkspaceTheme.surface(
+		Color(WorkspaceTheme.DANGER_SOFT.r, WorkspaceTheme.DANGER_SOFT.g, WorkspaceTheme.DANGER_SOFT.b, 0.92),
+		Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.55),
+		WorkspaceTheme.RADIUS_MD,
+		Vector2(10, 5),
+		1
+	))
+	_error_banner.visible = false
+	_stage_host.add_child(_error_banner)
+	_error_banner.anchor_left = 0.0
+	_error_banner.anchor_top = 0.0
+	_error_banner.anchor_right = 0.0
+	_error_banner.anchor_bottom = 0.0
+	_error_banner.offset_left = 10.0
+	_error_banner.offset_top = 8.0
+	_error_banner.grow_horizontal = Control.GROW_DIRECTION_END
+	_error_banner.grow_vertical = Control.GROW_DIRECTION_END
 	var tools_margin := MarginContainer.new()
 	tools_margin.name = "PreviewToolsMargin"
 	tools_margin.add_theme_constant_override("margin_left", 8)
 	tools_margin.add_theme_constant_override("margin_right", 8)
 	tools_margin.add_theme_constant_override("margin_top", 2)
 	tools_margin.add_theme_constant_override("margin_bottom", 2)
+	_tools_margin = tools_margin
 	add_child(tools_margin)
 	var tools := HFlowContainer.new()
 	tools.name = "PreviewTools"
@@ -237,21 +296,62 @@ func _ensure_scene() -> bool:
 	_ensure_behavior_preview_button()
 	_ensure_compact_tools()
 	_apply_compact_mode()
+	_apply_stage_mode()
 	_update_root_motion_button()
 	_update_behavior_preview_button()
 	return true
 
 
-func _toggle_playback() -> void:
+func _emit_playback_state_if_changed() -> void:
+	if _last_emitted_playing != playing:
+		_last_emitted_playing = playing
+		playback_changed.emit(playing)
+
+
+func toggle_playback() -> void:
+	_toggle_playback()
+
+
+func set_playing(enabled: bool) -> void:
+	if not enabled:
+		playing = false
+		_emit_playback_state_if_changed()
+		return
 	if clip == null or not is_instance_valid(rig):
 		playing = false
+		_emit_playback_state_if_changed()
 		return
 	if not _ensure_adapter_bound():
 		playing = false
+		_emit_playback_state_if_changed()
 		return
-	if not playing and not clip.looping and frame >= float(clip.total_frames) - 0.0001:
+	if not clip.looping and frame >= float(clip.total_frames) - 0.0001:
 		seek(0.0)
-	playing = not playing
+	playing = true
+	_emit_playback_state_if_changed()
+
+
+func step_frame(delta_frames: int) -> void:
+	playing = false
+	_emit_playback_state_if_changed()
+	if clip == null:
+		return
+	var target := clampf(roundf(frame) + float(delta_frames), 0.0, float(clip.total_frames))
+	if is_instance_valid(rig):
+		seek(target)
+	else:
+		frame = target
+		_time = frame / maxf(clip.frames_per_second, 0.001)
+		frame_changed.emit(frame)
+
+
+func _toggle_playback() -> void:
+	set_playing(not playing)
+
+
+func set_clean_stage_mode(enabled: bool) -> void:
+	clean_stage_mode = enabled
+	_apply_stage_mode()
 
 
 func set_compact_mode(enabled: bool) -> void:
@@ -259,8 +359,74 @@ func set_compact_mode(enabled: bool) -> void:
 	_apply_compact_mode()
 
 
+static func _pill_dot_texture(active: bool) -> Texture2D:
+	if active and _dot_tex_active != null:
+		return _dot_tex_active
+	if not active and _dot_tex_inactive != null:
+		return _dot_tex_inactive
+	var sz := 8
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var col := WorkspaceTheme.ACCENT if active else WorkspaceTheme.DISABLED
+	var center := Vector2(3.5, 3.5)
+	var radius := 2.8
+	for y in range(sz):
+		for x in range(sz):
+			var d := Vector2(float(x), float(y)).distance_to(center)
+			if d <= radius + 0.6:
+				var a := clampf((radius + 0.6 - d) * 1.4, 0.0, 1.0)
+				img.set_pixel(x, y, Color(col.r, col.g, col.b, col.a * a))
+	var tex := ImageTexture.create_from_image(img)
+	if active:
+		_dot_tex_active = tex
+	else:
+		_dot_tex_inactive = tex
+	return tex
+
+
+func _apply_stage_mode() -> void:
+	add_theme_constant_override("separation", 0 if clean_stage_mode else (3 if compact_mode else 4))
+	if is_instance_valid(_stage_host):
+		_stage_host.custom_minimum_size = minimum_view_size
+	if is_instance_valid(_view):
+		_view.custom_minimum_size = minimum_view_size
+	if is_instance_valid(_tools_margin):
+		_tools_margin.visible = not clean_stage_mode
+	if is_instance_valid(_stage_overlay_corner):
+		_stage_overlay_corner.visible = clean_stage_mode and _is_root_motion_toggle_shown()
+	if is_instance_valid(_root_motion_button):
+		var target_parent: Node = _stage_overlay_corner if clean_stage_mode else _tools
+		if is_instance_valid(target_parent) and _root_motion_button.get_parent() != target_parent:
+			if _root_motion_button.get_parent() != null:
+				_root_motion_button.reparent(target_parent, false)
+			else:
+				target_parent.add_child(_root_motion_button)
+		if not clean_stage_mode and is_instance_valid(_help) and _help.get_parent() == _tools:
+			_tools.move_child(_root_motion_button, _help.get_index())
+	if is_instance_valid(_label):
+		var label_parent: Node = _error_banner if clean_stage_mode else self
+		if is_instance_valid(label_parent) and _label.get_parent() != label_parent:
+			if _label.get_parent() != null:
+				_label.reparent(label_parent, false)
+			else:
+				label_parent.add_child(_label)
+		if clean_stage_mode:
+			_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+			_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
+			_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		else:
+			_label.remove_theme_font_size_override("font_size")
+			_label.remove_theme_color_override("font_color")
+			_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	if is_instance_valid(_error_banner):
+		_error_banner.visible = clean_stage_mode and is_instance_valid(_label) and _label.visible
+	_update_root_motion_button()
+
+
 func _apply_compact_mode() -> void:
-	add_theme_constant_override("separation", 3 if compact_mode else 4)
+	add_theme_constant_override("separation", 0 if clean_stage_mode else (3 if compact_mode else 4))
+	if is_instance_valid(_stage_host):
+		_stage_host.custom_minimum_size = minimum_view_size
 	if is_instance_valid(_view):
 		_view.custom_minimum_size = minimum_view_size
 	if is_instance_valid(_tools) and _tools is HFlowContainer:
@@ -283,7 +449,7 @@ func _apply_compact_mode() -> void:
 			_reset_button.add_theme_font_size_override("font_size", 11)
 		else:
 			_reset_button.remove_theme_font_size_override("font_size")
-	if is_instance_valid(_root_motion_button):
+	if is_instance_valid(_root_motion_button) and not clean_stage_mode:
 		_root_motion_button.visible = _is_root_motion_toggle_shown()
 		_root_motion_button.theme_type_variation = "ToolbarButton"
 		_root_motion_button.custom_minimum_size.y = 22 if compact_mode else 0
@@ -314,7 +480,7 @@ func _ensure_root_motion_button() -> void:
 	if tools == null:
 		return
 	if not is_instance_valid(_root_motion_button):
-		_root_motion_button = tools.get_node_or_null("RootMotionPreviewToggle") as Button
+		_root_motion_button = find_child("RootMotionPreviewToggle", true, false) as Button
 		if _root_motion_button == null:
 			_root_motion_button = Button.new()
 			_root_motion_button.name = "RootMotionPreviewToggle"
@@ -323,8 +489,9 @@ func _ensure_root_motion_button() -> void:
 			_root_motion_button.focus_mode = Control.FOCUS_NONE
 			_root_motion_button.theme_type_variation = "ToolbarButton"
 			_root_motion_button.toggled.connect(_on_root_motion_toggled)
-			tools.add_child(_root_motion_button)
-			if is_instance_valid(_help) and _help.get_parent() == tools:
+			var target_parent: Node = _stage_overlay_corner if (clean_stage_mode and is_instance_valid(_stage_overlay_corner)) else tools
+			target_parent.add_child(_root_motion_button)
+			if not clean_stage_mode and is_instance_valid(_help) and _help.get_parent() == tools:
 				tools.move_child(_root_motion_button, _help.get_index())
 	_root_motion_button.visible = _is_root_motion_toggle_shown()
 	_root_motion_button.set_pressed_no_signal(_is_root_motion_enabled())
@@ -404,16 +571,46 @@ func _update_root_motion_button() -> void:
 	var enabled := _is_root_motion_enabled()
 	_root_motion_button.visible = shown
 	_root_motion_button.set_pressed_no_signal(enabled)
+	if is_instance_valid(_stage_overlay_corner):
+		_stage_overlay_corner.visible = clean_stage_mode and shown
+	if clean_stage_mode:
+		_root_motion_button.text = "根位移"
+		_root_motion_button.icon = _pill_dot_texture(enabled)
+		_root_motion_button.custom_minimum_size = Vector2(0, 26)
+		_root_motion_button.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_root_motion_button.add_theme_constant_override("h_separation", 6)
+		var bg_on := Color(WorkspaceTheme.ACCENT_BG.r, WorkspaceTheme.ACCENT_BG.g, WorkspaceTheme.ACCENT_BG.b, 0.92)
+		var bg_off := Color(WorkspaceTheme.SURFACE.r, WorkspaceTheme.SURFACE.g, WorkspaceTheme.SURFACE.b, 0.88)
+		var bg_hover := Color(WorkspaceTheme.SURFACE_HOVER.r, WorkspaceTheme.SURFACE_HOVER.g, WorkspaceTheme.SURFACE_HOVER.b, 0.94)
+		var border_on := Color(WorkspaceTheme.ACCENT_FILL.r, WorkspaceTheme.ACCENT_FILL.g, WorkspaceTheme.ACCENT_FILL.b, 0.85)
+		var border_off := Color(WorkspaceTheme.BORDER_SUBTLE.r, WorkspaceTheme.BORDER_SUBTLE.g, WorkspaceTheme.BORDER_SUBTLE.b, 0.9)
+		_root_motion_button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(bg_off, border_off, WorkspaceTheme.RADIUS_LG, Vector2(10, 4), 1))
+		_root_motion_button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(bg_hover, WorkspaceTheme.BORDER_STRONG, WorkspaceTheme.RADIUS_LG, Vector2(10, 4), 1))
+		_root_motion_button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(bg_on, border_on, WorkspaceTheme.RADIUS_LG, Vector2(10, 4), 1))
+		_root_motion_button.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(bg_on.lightened(0.06), WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_LG, Vector2(10, 4), 1))
+		_root_motion_button.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+		_root_motion_button.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
+		_root_motion_button.add_theme_color_override("font_pressed_color", WorkspaceTheme.ACCENT_GLOW)
+		_root_motion_button.add_theme_color_override("font_hover_pressed_color", Color.WHITE)
+	else:
+		_root_motion_button.icon = null
+		for style_name in ["normal", "hover", "pressed", "hover_pressed"]:
+			_root_motion_button.remove_theme_stylebox_override(style_name)
+		for col_name in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
+			_root_motion_button.remove_theme_color_override(col_name)
+		_root_motion_button.remove_theme_constant_override("h_separation")
 	if not shown:
 		return
+	var tip: String
 	if clip == null:
-		_root_motion_button.tooltip_text = "切换动作根位移（Root Motion）预览。选择动作后生效。"
+		tip = "切换动作根位移（Root Motion）预览。选择动作后生效。"
 	elif not _has_active_root_motion():
-		_root_motion_button.tooltip_text = "当前动画未包含根位移轨道，角色保持在平地中心原地预览。"
+		tip = "当前动画未包含根位移轨道，角色保持在平地中心原地预览。"
 	elif enabled:
-		_root_motion_button.tooltip_text = "已开启根位移预览：角色按动作 Root Motion 在平地上实时位移，相机保持固定（按 F 聚焦当前角色）。"
+		tip = "已开启根位移预览：角色按动作 Root Motion 在平地上实时位移，相机保持固定（按 F 聚焦当前角色）。"
 	else:
-		_root_motion_button.tooltip_text = "已关闭根位移预览：角色固定在平地中心原地预览姿态。点击开启。"
+		tip = "已关闭根位移预览：角色固定在平地中心原地预览姿态。点击开启。"
+	_root_motion_button.tooltip_text = (tip + "\n\n" + CAMERA_HELP) if clean_stage_mode else tip
 
 
 func _apply_root_motion_transform() -> void:
@@ -478,8 +675,11 @@ func _ensure_compact_tools() -> void:
 
 
 func _set_status(message: String, is_error: bool = false) -> void:
-	_label.text = message
-	_label.visible = is_error
+	if is_instance_valid(_label):
+		_label.text = message
+		_label.visible = is_error
+	if is_instance_valid(_error_banner):
+		_error_banner.visible = clean_stage_mode and is_error
 	if is_instance_valid(_help): _help.tooltip_text = message + "\n\n" + CAMERA_HELP
 
 
@@ -551,6 +751,7 @@ func set_clip(value: Resource, space: Resource = null, parameters: Dictionary = 
 			var timing_errors: PackedStringArray = clip.validate_timing()
 			if not timing_errors.is_empty():
 				playing = false
+				_emit_playback_state_if_changed()
 				_set_status("; ".join(timing_errors), true)
 			else:
 				seek(minf(frame, clip.total_frames))
@@ -562,6 +763,7 @@ func set_clip(value: Resource, space: Resource = null, parameters: Dictionary = 
 	_time = 0.0
 	frame = 0.0
 	playing = false
+	_emit_playback_state_if_changed()
 	if is_instance_valid(rig) and is_instance_valid(rig.adapter): rig.adapter.hold()
 	if clip == null:
 		_view.release_controls()
@@ -621,6 +823,7 @@ func seek(value: float) -> void:
 	if not rig.adapter.sample(frame, _time, preview_parameters):
 		_set_status(rig.adapter.last_error, true)
 		playing = false
+		_emit_playback_state_if_changed()
 		return
 	_apply_root_motion_transform()
 	rig.update_visuals()
@@ -662,6 +865,7 @@ func _process(delta: float) -> void:
 	if _adapter_needs_rebind() and not _ensure_adapter_bound(): return
 	if not is_finite(clip.speed) or clip.speed < 0.0:
 		playing = false
+		_emit_playback_state_if_changed()
 		return
 	if clip.speed == 0.0:
 		return
@@ -673,6 +877,7 @@ func _process(delta: float) -> void:
 	elif _time >= duration:
 		seek(clip.total_frames)
 		playing = false
+		_emit_playback_state_if_changed()
 	else:
 		seek(_time * clip.frames_per_second)
 

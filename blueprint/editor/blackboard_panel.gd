@@ -85,9 +85,10 @@ func _ready() -> void:
 	_add_button.tooltip_text = "选择要创建的变量类型"
 	_add_button.add_theme_color_override("font_color", Color.WHITE)
 	_add_button.add_theme_color_override("font_hover_color", Color.WHITE)
-	_add_button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ACCENT, Color("1c6ad0"), WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
-	_add_button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_GLOW, WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
-	_add_button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.ACCENT.darkened(0.1), WorkspaceTheme.ACCENT_GLOW, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+	_add_button.add_theme_color_override("font_pressed_color", Color.WHITE)
+	_add_button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL, WorkspaceTheme.ACCENT_FILL, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+	_add_button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL_HOVER, WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+	_add_button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL.darkened(0.12), WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
 	header.add_child(_add_button)
 	var add_menu := _add_button.get_popup()
 	for index in LABELS.size():
@@ -126,7 +127,10 @@ func _ready() -> void:
 	_list.column_titles_visible = true
 	_list.custom_minimum_size.y = 100
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_list.add_theme_constant_override("v_separation", 5)
+	_list.add_theme_constant_override("v_separation", 6)
+	_list.add_theme_constant_override("draw_guides", 1)
+	_list.add_theme_color_override("guide_color", Color(WorkspaceTheme.BORDER_SUBTLE.r, WorkspaceTheme.BORDER_SUBTLE.g, WorkspaceTheme.BORDER_SUBTLE.b, 0.65))
+	_list.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_MD, Vector2(4, 4)))
 	_list.gui_input.connect(_on_list_input)
 	_list.item_selected.connect(_sync_selection_card)
 	_list.nothing_selected.connect(_sync_selection_card)
@@ -163,9 +167,9 @@ func _ready() -> void:
 	_empty.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_child(_empty)
 
-	# Selected field metadata card (type & permission pills + destructive DangerButton)
+	# Selected field metadata footer (calm soft pills + quiet danger button)
 	_selection_card = PanelContainer.new()
-	_selection_card.theme_type_variation = &"SurfaceCard"
+	_selection_card.add_theme_stylebox_override("panel", WorkspaceTheme.tonal_footer_surface(Vector2(10, 8)))
 	_selection_card.hide()
 	body.add_child(_selection_card)
 
@@ -385,12 +389,12 @@ func _sync_selection_card() -> void:
 	var type_accent := _type_accent_color(field.get("type", TYPE_NIL) if field is Dictionary else TYPE_NIL)
 	_selection_type_label.text = type_text
 	_selection_type_label.add_theme_color_override("font_color", type_accent)
-	_selection_type_pill.add_theme_stylebox_override("panel", WorkspaceTheme.pill_surface(Color(type_accent.r, type_accent.g, type_accent.b, 0.14), Color(type_accent.r, type_accent.g, type_accent.b, 0.35), Vector2(8, 2)))
+	_selection_type_pill.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(Color(type_accent.r, type_accent.g, type_accent.b, 0.14), Color(type_accent.r, type_accent.g, type_accent.b, 0.32), Vector2(8, 2)))
 	var writable: bool = field is Dictionary and bool(field.get("writable", true))
 	var perm_accent := WorkspaceTheme.SUCCESS if writable else WorkspaceTheme.MUTED
 	_selection_perm_label.text = "可写" if writable else "只读"
 	_selection_perm_label.add_theme_color_override("font_color", perm_accent)
-	_selection_perm_pill.add_theme_stylebox_override("panel", WorkspaceTheme.pill_surface(Color(perm_accent.r, perm_accent.g, perm_accent.b, 0.12), Color(perm_accent.r, perm_accent.g, perm_accent.b, 0.30), Vector2(8, 2)))
+	_selection_perm_pill.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(Color(perm_accent.r, perm_accent.g, perm_accent.b, 0.12), Color(perm_accent.r, perm_accent.g, perm_accent.b, 0.28), Vector2(8, 2)))
 	_selection_card.show()
 
 func _type_accent_color(value_type: int) -> Color:
@@ -491,7 +495,12 @@ func set_runtime_snapshots(actors: Array) -> void:
 		if not actor is Dictionary: continue
 		var matches: bool
 		if not _prefab_context[0].is_empty():
-			matches = actor.get("prefab_scene", "") == _prefab_context[0] if _prefab_context[1] in ["", "."] else actor.get("scene", "") == _prefab_context[0] and actor.get("scene_node", "") == _prefab_context[1]
+			var actor_entity_node := String(actor.get("actor_entity_node", ""))
+			if _prefab_context[1] in ["", "."]:
+				matches = actor.get("prefab_scene", "") == _prefab_context[0] or actor.get("actor_scene", "") == _prefab_context[0]
+			else:
+				matches = (actor.get("actor_scene", "") == _prefab_context[0] and (actor_entity_node.is_empty() or actor_entity_node == _prefab_context[1])) \
+					or (actor.get("scene", "") == _prefab_context[0] and actor.get("scene_node", "") == _prefab_context[1])
 		else:
 			matches = actor.get("profile", "") == _context[1] if not _context[1].is_empty() else actor.get("fsm", "") == _context[0] if not _context[0].is_empty() else _context[2] in actor.get("graphs", []) if not _context[2].is_empty() else false
 		if not matches: continue

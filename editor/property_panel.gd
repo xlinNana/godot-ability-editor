@@ -144,7 +144,7 @@ func _ensure_ui() -> void:
 	var header_card := PanelContainer.new()
 	_header_card = header_card
 	header_card.name = "PropertyHeaderCard"
-	header_card.theme_type_variation = "SurfaceCard"
+	header_card.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2(10, 8)))
 	content.add_child(header_card)
 	var header_box := VBoxContainer.new()
 	header_box.add_theme_constant_override("separation", 4)
@@ -179,7 +179,7 @@ func _ensure_ui() -> void:
 		inspector_frame.name = "PropertyInspectorFrame"
 		inspector_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		inspector_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		inspector_frame.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2(6, 6)))
+		inspector_frame.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_MD, Vector2(6, 6)))
 		content.add_child(inspector_frame)
 		inspector = EditorInspector.create_default_inspector(search_field)
 		inspector.name = "FsmPropertyInspector"

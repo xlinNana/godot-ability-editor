@@ -40,6 +40,7 @@ var entity_profile: Resource
 var profile_path: String = ""
 var prefab_binding: RefCounted
 var _resolved_prefab_path: String = ""
+var _resolved_prefab_node_path: NodePath = NodePath("")
 var _profile_dialog: EditorFileDialog
 var _profile_label: Label
 var _profile_graph_context: Resource
@@ -200,13 +201,13 @@ func _ready() -> void:
 	var profile_pill := PanelContainer.new()
 	profile_pill.name = "EntityProfilePill"
 	profile_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	profile_pill.add_theme_stylebox_override("panel", WorkspaceTheme.pill_surface(WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.BORDER_SUBTLE, Vector2(9, 2)))
+	profile_pill.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.ACCENT_BG, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.35), Vector2(9, 2)))
 	toolbar.add_child(profile_pill)
 
 	_profile_label = Label.new()
 	_profile_label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	_profile_label.add_theme_font_size_override("font_size", 12)
-	_profile_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+	_profile_label.add_theme_font_size_override("font_size", 11)
+	_profile_label.add_theme_color_override("font_color", WorkspaceTheme.ACCENT_GLOW)
 	profile_pill.add_child(_profile_label)
 
 	toolbar.add_child(VSeparator.new())
@@ -294,16 +295,37 @@ func _ready() -> void:
 	status_style.border_width_bottom = 0
 	status_style.content_margin_left = 12
 	status_style.content_margin_right = 12
-	status_style.content_margin_top = 5
-	status_style.content_margin_bottom = 5
+	status_style.content_margin_top = 4
+	status_style.content_margin_bottom = 4
 	_status_bar.add_theme_stylebox_override("panel", status_style)
 	add_child(_status_bar)
 
+	var status_row := HBoxContainer.new()
+	status_row.add_theme_constant_override("separation", 6)
+	_status_bar.add_child(status_row)
+
+	var status_dot := ColorRect.new()
+	status_dot.name = "StatusDot"
+	status_dot.color = WorkspaceTheme.SUCCESS
+	status_dot.custom_minimum_size = Vector2(6, 6)
+	status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	status_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_row.add_child(status_dot)
+
 	_status = Label.new()
 	_status.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status.clip_text = true
+	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_status.theme_type_variation = &"TimelineMutedLabel"
-	_status_bar.add_child(_status)
+	status_row.add_child(_status)
+
+	var shortcuts_hint := Label.new()
+	shortcuts_hint.text = "Ctrl+S 保存 · 双击状态编辑时间轴"
+	shortcuts_hint.theme_type_variation = &"TimelineMutedLabel"
+	shortcuts_hint.add_theme_color_override("font_color", WorkspaceTheme.DISABLED)
+	shortcuts_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_row.add_child(shortcuts_hint)
 
 	if Engine.is_editor_hint():
 		_load_dialog = EditorFileDialog.new()
@@ -394,43 +416,100 @@ func object_blueprint() -> Resource:
 
 func resolve_profile(path: String = "", dependency_path: String = "") -> Resource:
 	_resolved_prefab_path = ""
+	_resolved_prefab_node_path = NodePath("")
 	if not path.is_empty() and ResourceLoader.exists(path):
 		var resource := load(path)
 		if resource is Profile: return resource
-	if not dependency_path.is_empty() and Engine.is_editor_hint():
-		var matches: Array[Resource] = []
-		_find_profiles(EditorInterface.get_resource_filesystem().get_filesystem(), dependency_path, matches)
+	if not dependency_path.is_empty():
+		var matches: Array[Dictionary] = []
+		var fs_root: EditorFileSystemDirectory = null
+		if Engine.is_editor_hint() and Engine.has_singleton(&"EditorInterface"):
+			var fs := EditorInterface.get_resource_filesystem()
+			if fs != null:
+				fs_root = fs.get_filesystem()
+		if fs_root != null:
+			_find_profiles(fs_root, dependency_path, matches)
+		else:
+			_find_profiles_in_dir("res://", dependency_path, matches)
 		if matches.size() == 1:
-			if matches[0].resource_path.contains("::"):
-				_resolved_prefab_path = matches[0].resource_path.get_slice("::", 0)
-			return matches[0]
+			_resolved_prefab_path = String(matches[0].scene_path)
+			_resolved_prefab_node_path = matches[0].node_path as NodePath
+			return matches[0].profile as Resource
 	return null
 
 
-func _find_profiles(directory: EditorFileSystemDirectory, dependency_path: String, matches: Array[Resource]) -> void:
+func _find_profiles(directory: EditorFileSystemDirectory, dependency_path: String, matches: Array[Dictionary]) -> void:
 	if directory == null: return
+	if directory.get_name() in ["addons", ".godot", ".git"]: return
 	for index in range(directory.get_file_count()):
-		var path := directory.get_file_path(index)
-		var profile: Resource
-		if path.get_extension().to_lower() in ["tscn", "scn"]:
-			var scene := ResourceLoader.load(path, "PackedScene") as PackedScene
-			if scene != null: profile = PrefabBinding.packed_profile(scene, NodePath("."))
-		elif path.get_extension() == "tres":
-			var file := FileAccess.open(path, FileAccess.READ)
-			if file == null or not file.get_line().contains('script_class="PXEntityProfile"'): continue
-			profile = load(path) as Profile
-		if profile == null: continue
-		if profile.fsm != null and profile.fsm.resource_path == dependency_path:
-			matches.append(profile)
-		elif profile.object_blueprint != null and profile.object_blueprint.resource_path == dependency_path:
-			matches.append(profile)
-		elif profile.fsm != null:
-			for state in profile.fsm.states:
-				if state == null or state.action == null: continue
-				for interval in state.action.intervals:
-					if interval != null and interval.behavior is BlueprintBehavior and interval.behavior.graph != null and interval.behavior.graph.resource_path == dependency_path:
-						if not matches.has(profile): matches.append(profile)
-	for index in range(directory.get_subdir_count()): _find_profiles(directory.get_subdir(index), dependency_path, matches)
+		_match_profile_file(directory.get_file_path(index), dependency_path, matches)
+	for index in range(directory.get_subdir_count()):
+		_find_profiles(directory.get_subdir(index), dependency_path, matches)
+
+
+func _find_profiles_in_dir(dir_path: String, dependency_path: String, matches: Array[Dictionary]) -> void:
+	var dir := DirAccess.open(dir_path)
+	if dir == null: return
+	dir.list_dir_begin()
+	var item := dir.get_next()
+	while not item.is_empty():
+		if item.begins_with(".") or (dir.current_is_dir() and item in ["addons", ".godot", ".git"]):
+			item = dir.get_next()
+			continue
+		var full := dir_path.path_join(item)
+		if dir.current_is_dir():
+			_find_profiles_in_dir(full, dependency_path, matches)
+		else:
+			_match_profile_file(full, dependency_path, matches)
+		item = dir.get_next()
+	dir.list_dir_end()
+
+
+func _match_profile_file(path: String, dependency_path: String, matches: Array[Dictionary]) -> void:
+	var ext := path.get_extension().to_lower()
+	if ext in ["tscn", "scn"]:
+		if ext == "tscn":
+			var text := FileAccess.get_file_as_string(path)
+			if not text.contains("entity_profile"):
+				return
+		var scene := ResourceLoader.load(path, "PackedScene") as PackedScene
+		if scene == null: return
+		for entry in PrefabBinding.packed_profiles(scene):
+			var profile: Resource = entry.get("profile") as Resource
+			if profile != null and _profile_references_dependency(profile, dependency_path):
+				matches.append({
+					"profile": profile,
+					"scene_path": path,
+					"node_path": entry.get("node_path", NodePath(".")),
+				})
+	elif ext == "tres":
+		var file := FileAccess.open(path, FileAccess.READ)
+		if file == null or not file.get_line().contains('script_class="PXEntityProfile"'): return
+		var profile := load(path) as Profile
+		if profile != null and _profile_references_dependency(profile, dependency_path):
+			matches.append({
+				"profile": profile,
+				"scene_path": "",
+				"node_path": NodePath(""),
+			})
+
+
+func _profile_references_dependency(profile: Resource, dependency_path: String) -> bool:
+	if profile == null or dependency_path.is_empty():
+		return false
+	if profile.fsm != null and not profile.fsm.resource_path.is_empty() and _same_file(profile.fsm.resource_path, dependency_path):
+		return true
+	if profile.object_blueprint != null and not profile.object_blueprint.resource_path.is_empty() and _same_file(profile.object_blueprint.resource_path, dependency_path):
+		return true
+	if profile.fsm != null:
+		for state in profile.fsm.states:
+			if state == null or state.action == null: continue
+			for interval in state.action.intervals:
+				if interval != null and interval.behavior is BlueprintBehavior and interval.behavior.graph != null:
+					var graph_path: String = interval.behavior.graph.resource_path
+					if not graph_path.is_empty() and _same_file(graph_path, dependency_path):
+						return true
+	return false
 
 
 func _choose_entity_profile(graph_context: Resource = null) -> void:
@@ -444,7 +523,11 @@ func _choose_entity_profile(graph_context: Resource = null) -> void:
 			if path.get_extension().to_lower() in ["tscn", "scn"] and is_instance_valid(document_host):
 				var selected_graph: Resource = _profile_graph_context
 				var owner: Control = document_host.open_prefab_path(path)
-				if owner != null and selected_graph != null: document_host.open_graph(selected_graph, document_host.store.path_for(selected_graph), owner)
+				if owner == null:
+					if is_instance_valid(_status):
+						_status.text = "所选场景未找到唯一的对象预制体配置，请打开场景并选中预制体节点进入编辑器。"
+				elif selected_graph != null:
+					document_host.open_graph(selected_graph, document_host.store.path_for(selected_graph), owner)
 				_profile_graph_context = null
 				return
 			var profile := load(path) as Profile
@@ -528,17 +611,24 @@ func _set_standalone_graph(resource: Resource, path: String) -> void:
 		_standalone_external = copy.external
 		entity_profile = null
 		profile_path = ""
+		prefab_binding = null
 		var profile := resolve_profile("", path)
 		if profile != null:
-			var profile_copy := DocumentCopy.clone(profile)
+			var source_scene := _resolved_prefab_path
+			var source_node_path := _resolved_prefab_node_path
+			var bound_profile := profile
+			var binding: RefCounted = null
+			if not source_scene.is_empty():
+				var candidate_binding := PrefabBinding.new()
+				var loaded_profile := candidate_binding.bind_file(source_scene, source_node_path)
+				if loaded_profile != null:
+					binding = candidate_binding
+					bound_profile = loaded_profile
+			var profile_copy := DocumentCopy.clone(bound_profile)
 			entity_profile = profile_copy.draft
-			profile_path = profile.resource_path
+			prefab_binding = binding
+			profile_path = "" if prefab_binding != null else bound_profile.resource_path
 			_external_paths = profile_copy.external
-			if not _resolved_prefab_path.is_empty():
-				var binding := PrefabBinding.new()
-				if binding.bind_file(_resolved_prefab_path) != null:
-					prefab_binding = binding
-					profile_path = ""
 	_standalone_saved = Signature.signature(_standalone_graph)
 	show_role_workspace()
 	_inspect(_standalone_graph, null, false)
@@ -1091,13 +1181,20 @@ func _set_document(resource: Definition, path: String, resolve_context: bool = t
 		var profile := resolve_profile("", path)
 		if profile != null:
 			var source_scene := _resolved_prefab_path
-			_set_entity_document(profile, "" if not source_scene.is_empty() else profile.resource_path)
+			var source_node_path := _resolved_prefab_node_path
 			if not source_scene.is_empty():
 				var binding := PrefabBinding.new()
-				if binding.bind_file(source_scene) != null:
+				var bound_profile := binding.bind_file(source_scene, source_node_path)
+				if bound_profile != null:
+					_set_entity_document(bound_profile, "")
 					prefab_binding = binding
 					profile_path = ""
-			return
+					if is_instance_valid(blackboard_panel):
+						blackboard_panel.set_prefab_context(prefab_binding.scene_path, String(prefab_binding.node_path))
+					return
+			else:
+				_set_entity_document(profile, profile.resource_path)
+				return
 	prefab_binding = null
 	_timeline_clipboard.clear()
 	_blueprint_target.clear()
@@ -1135,7 +1232,7 @@ func refresh() -> void:
 		definition = entity_profile.fsm
 		document_path = _external_paths.get(definition, definition.resource_path)
 	if is_instance_valid(_profile_label):
-		_profile_label.text = "对象：" + entity_profile.display_name if entity_profile != null else "未选择对象配置（仅编辑结构）"
+		_profile_label.text = ("● 实体: " + entity_profile.display_name) if entity_profile != null else "未绑定对象配置"
 	if _editing_standalone:
 		refresh_standalone()
 		return
@@ -1272,12 +1369,12 @@ func refresh() -> void:
 	elif is_instance_valid(_action_page) and _action_page.visible:
 		_show_graph_page()
 	_title.text = ("* " if dirty else "") + (document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM")
-	_status.text = "从状态左右锚点拉线或右键「创建转换」（统一左右出线、上下进线）；单击连线在左上角抽屉配置跳转条件与动画融合预览。"
+	_status.text = "就绪 · %d 个状态 · %d 条转换" % [definition.states.size(), definition.transitions.size()]
 	if _selected_transition != null: _status.text = "已选中转换：" + _transition_label(_selected_transition)
 	if is_action_window_open() and _selected_transition == null:
-		_status.text = "Timeline 已打开，可自由停靠分屏或独立显示；双击另一状态切换时间轴。"
+		_status.text = "Timeline 已打开 · 双击另一状态切换"
 	if is_instance_valid(blueprint_page) and blueprint_page.visible:
-		_status.text = "蓝图与动作时间轴共用保存入口和撤销历史。"
+		_status.text = "蓝图与时间轴共用保存与撤销历史"
 	if _top_role_mode: show_role_workspace()
 	_refresh_runtime_debug_overlay()
 
@@ -3171,9 +3268,12 @@ func set_live_reload_status(text: String, is_error: bool = false, tooltip: Strin
 func _matches_runtime_actor(actor: Dictionary) -> bool:
 	if prefab_binding != null and not prefab_binding.scene_path.is_empty():
 		var np := String(prefab_binding.node_path)
+		var actor_entity_node := String(actor.get("actor_entity_node", ""))
 		if np in ["", "."]:
 			if String(actor.get("prefab_scene", "")) == prefab_binding.scene_path or String(actor.get("actor_scene", "")) == prefab_binding.scene_path:
 				return true
+		elif String(actor.get("actor_scene", "")) == prefab_binding.scene_path and (actor_entity_node.is_empty() or actor_entity_node == np):
+			return true
 		elif String(actor.get("scene", "")) == prefab_binding.scene_path and String(actor.get("scene_node", "")) == np:
 			return true
 	if not profile_path.is_empty() and String(actor.get("profile", "")) == profile_path:

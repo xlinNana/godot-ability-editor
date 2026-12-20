@@ -1,6 +1,6 @@
 @tool
 extends RefCounted
-## Shader Graph Compact + Depth card styling for FSM & Blueprint GraphNodes.
+## Option 2B Neutral Charcoal Refined card styling for FSM & Blueprint GraphNodes.
 
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
 const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
@@ -13,12 +13,13 @@ static var _cached_styles: Dictionary = {}
 static func apply(node: GraphNode, category: String, options: Dictionary = {}) -> void:
 	var is_fsm := category in FSM_CATEGORIES
 	var accent: Color = WorkspaceTheme.fsm_color(category) if is_fsm else WorkspaceTheme.bp_color(category)
+	var header_tint: Color = WorkspaceTheme.header_tint_for_category(category)
 	var is_conduit := category == "conduit"
 	var is_entry := bool(options.get("entry", false))
 	var radius := 999 if is_conduit else WorkspaceTheme.NODE_RADIUS
 
 	var panel_box := _panel_stylebox(is_conduit, radius)
-	var title_box := _titlebar_stylebox(is_conduit, radius)
+	var title_box := _titlebar_stylebox(is_conduit, radius, header_tint)
 	node.add_theme_stylebox_override("panel", panel_box)
 	node.add_theme_stylebox_override("panel_selected", panel_box)
 	node.add_theme_stylebox_override("titlebar", title_box)
@@ -27,6 +28,7 @@ static func apply(node: GraphNode, category: String, options: Dictionary = {}) -
 
 	node.set_meta(&"px_category", category)
 	node.set_meta(&"px_accent", accent)
+	node.set_meta(&"px_header_tint", header_tint)
 	node.set_meta(&"px_is_conduit", is_conduit)
 	node.set_meta(&"px_is_alias", category == "alias")
 	node.set_meta(&"px_radius", radius)
@@ -84,15 +86,21 @@ static func _apply_titlebar_contents(node: GraphNode, category: String, accent: 
 		spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		titlebar_hbox.add_child(spacer)
 
-		var flag := TextureRect.new()
-		flag.name = "PxEntryFlag"
-		flag.texture = IconLibrary.texture(&"entry_flag", 14)
-		flag.modulate = WorkspaceTheme.SUCCESS
-		flag.tooltip_text = "入口状态"
-		flag.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
-		flag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		flag.mouse_filter = Control.MOUSE_FILTER_PASS
-		titlebar_hbox.add_child(flag)
+		var badge := PanelContainer.new()
+		badge.name = "PxEntryFlag"
+		badge.tooltip_text = "入口状态"
+		badge.mouse_filter = Control.MOUSE_FILTER_PASS
+		badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var badge_bg := Color(WorkspaceTheme.ACCENT_FILL.r, WorkspaceTheme.ACCENT_FILL.g, WorkspaceTheme.ACCENT_FILL.b, 0.28)
+		var badge_border := Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.55)
+		badge.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(badge_bg, badge_border, Vector2(6, 1)))
+		var badge_lbl := Label.new()
+		badge_lbl.text = "入口状态"
+		badge_lbl.add_theme_font_size_override("font_size", 10)
+		badge_lbl.add_theme_color_override("font_color", WorkspaceTheme.ACCENT_GLOW)
+		badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		badge.add_child(badge_lbl)
+		titlebar_hbox.add_child(badge)
 
 
 static func _animate_node_state(node: GraphNode, meta_key: StringName, target: float) -> void:
@@ -128,9 +136,10 @@ static func _on_node_draw(node: GraphNode) -> void:
 		return
 
 	var accent: Color = node.get_meta(&"px_accent", WorkspaceTheme.FSM_STATE)
+	var header_tint: Color = node.get_meta(&"px_header_tint", WorkspaceTheme.HEADER_FILL)
 	var is_conduit := bool(node.get_meta(&"px_is_conduit", false))
 	var is_alias := bool(node.get_meta(&"px_is_alias", false))
-	var rad := minf(18.0 if is_conduit else float(WorkspaceTheme.NODE_RADIUS), minf(w, h) * 0.48)
+	var rad := minf(h * 0.5 if is_conduit else float(WorkspaceTheme.NODE_RADIUS), minf(w, h) * 0.5)
 	var ci := node.get_canvas_item()
 
 	var titlebar_hbox := node.get_titlebar_hbox()
@@ -139,61 +148,52 @@ static func _on_node_draw(node: GraphNode) -> void:
 		tb_h = titlebar_hbox.position.y + titlebar_hbox.size.y + 6.0
 	tb_h = minf(tb_h, h)
 
-	# Subtle top-to-bottom header gradient (#383838 -> #323232)
 	if not is_conduit:
-		var top_grad := _cached_flat("hdr_top_%d" % roundi(rad), Color("383838"), maxi(1, roundi(rad) - 1), 0)
-		top_grad.corner_radius_bottom_left = 0
-		top_grad.corner_radius_bottom_right = 0
-		top_grad.draw(ci, Rect2(1.0, 1.0, w - 2.0, maxf(2.0, tb_h * 0.55)))
-		node.draw_rect(Rect2(1.0, 1.0 + tb_h * 0.55, w - 2.0, maxf(0.0, tb_h - 1.0 - tb_h * 0.55)), Color("323232"))
+		# Subtle category-tinted header band
+		var hdr_style := _cached_header_band(header_tint, maxi(1, roundi(rad) - 1))
+		hdr_style.draw(ci, Rect2(1.0, 1.0, w - 2.0, maxf(2.0, tb_h - 1.0)))
+
+		# Crisp 1.5px top accent edge inset to clear rounded corners
+		var top_inset := maxf(rad, 3.0)
+		if w - top_inset * 2.0 > 4.0:
+			node.draw_line(Vector2(top_inset, 1.25), Vector2(w - top_inset, 1.25), accent, 1.5, true)
+
+		# Subtle header bottom divider
+		if tb_h < h - 2.0:
+			var div_col := WorkspaceTheme.HEADER_DIVIDER.lerp(accent, 0.22)
+			node.draw_line(Vector2(1.0, tb_h), Vector2(w - 1.0, tb_h), div_col, 1.0)
 	else:
-		var cap_r := maxi(2, roundi(rad) - 1)
-		var cap_grad := _cached_flat("hdr_conduit_%d" % cap_r, Color("383838"), cap_r, 0)
-		cap_grad.corner_radius_bottom_left = 0
-		cap_grad.corner_radius_bottom_right = 0
-		cap_grad.draw(ci, Rect2(1.0, 1.0, w - 2.0, h * 0.5))
+		# Conduit smooth pill capsule border & subtle inner highlight
+		var cap_pts := _rounded_rect_points(Rect2(0.75, 0.75, w - 1.5, h - 1.5), rad)
+		if not cap_pts.is_empty():
+			node.draw_polyline(cap_pts, Color(accent.r, accent.g, accent.b, 0.85), 1.6, true)
 
-	# 3px left semantic color strip
-	var strip_w := 4.0 if is_conduit else 3.0
-	var strip_r := maxi(2, roundi(rad)) if is_conduit else WorkspaceTheme.NODE_RADIUS
-	var strip_style := _cached_left_strip(accent, strip_r)
-	strip_style.draw(ci, Rect2(0.0, 0.0, strip_w, h))
-
-	# 1px top inner highlight inset by radius
-	var hi_inset := maxf(rad, strip_w + 2.0)
-	if w - hi_inset * 2.0 > 4.0:
-		node.draw_line(Vector2(hi_inset, 1.5), Vector2(w - hi_inset, 1.5), WorkspaceTheme.INNER_HIGHLIGHT, 1.0)
-
-	# 1px header bottom divider (omitted for conduit capsule)
-	if not is_conduit and tb_h < h - 2.0:
-		node.draw_line(Vector2(strip_w, tb_h), Vector2(w - 1.0, tb_h), WorkspaceTheme.HEADER_DIVIDER, 1.0)
-
-	# Alias dashed border (65% category color mixed with NODE_EDGE)
+	# Alias dashed amber border
 	if is_alias:
-		var alias_col := WorkspaceTheme.NODE_EDGE.lerp(accent, 0.65)
-		var pts := _rounded_rect_points(Rect2(0.5, 0.5, w - 1.0, h - 1.0), rad)
-		_draw_dashed_closed_polyline(node, pts, alias_col, 1.2, 5.0, 3.0)
+		var alias_col := WorkspaceTheme.NODE_EDGE.lerp(accent, 0.85)
+		var pts := _rounded_rect_points(Rect2(0.75, 0.75, w - 1.5, h - 1.5), rad)
+		_draw_dashed_closed_polyline(node, pts, alias_col, 1.5, 6.0, 4.0)
 
 	# Tweened hover & selection overlays
 	var hover_t := float(node.get_meta(&"px_hover", 0.0))
 	var sel_t := float(node.get_meta(&"px_sel", 1.0 if node.selected else 0.0))
 	if hover_t > 0.01 and sel_t < 0.99:
-		var hover_col := WorkspaceTheme.NODE_EDGE.lerp(WorkspaceTheme.BORDER_STRONG, hover_t)
+		var hover_col := WorkspaceTheme.BORDER_STRONG.lerp(accent, 0.35)
 		hover_col.a = hover_t * (1.0 - sel_t)
 		var pts := _rounded_rect_points(Rect2(0.5, 0.5, w - 1.0, h - 1.0), rad)
 		if not pts.is_empty():
 			node.draw_polyline(pts, hover_col, 1.2, true)
 	if sel_t > 0.01:
-		var soft_col := WorkspaceTheme.ACCENT_SOFT
-		soft_col.a *= sel_t
+		var glow_col := WorkspaceTheme.ACCENT_SOFT
+		glow_col.a *= sel_t
 		var outer_pts := _rounded_rect_points(Rect2(-1.5, -1.5, w + 3.0, h + 3.0), rad + 2.0)
 		if not outer_pts.is_empty():
-			node.draw_polyline(outer_pts, soft_col, 2.5, true)
+			node.draw_polyline(outer_pts, glow_col, 3.0, true)
 		var sel_col := WorkspaceTheme.ACCENT
 		sel_col.a *= sel_t
 		var inner_pts := _rounded_rect_points(Rect2(0.5, 0.5, w - 1.0, h - 1.0), rad)
 		if not inner_pts.is_empty():
-			node.draw_polyline(inner_pts, sel_col, 1.4, true)
+			node.draw_polyline(inner_pts, sel_col, 1.5, true)
 
 
 static func _panel_stylebox(is_conduit: bool, radius: int) -> StyleBox:
@@ -206,7 +206,7 @@ static func _panel_stylebox(is_conduit: bool, radius: int) -> StyleBox:
 		return empty
 	var panel := StyleBoxFlat.new()
 	panel.bg_color = WorkspaceTheme.SURFACE_ELEVATED
-	panel.border_color = WorkspaceTheme.NODE_EDGE
+	panel.border_color = WorkspaceTheme.BORDER_STRONG
 	panel.border_width_left = 1
 	panel.border_width_right = 1
 	panel.border_width_bottom = 1
@@ -215,40 +215,55 @@ static func _panel_stylebox(is_conduit: bool, radius: int) -> StyleBox:
 	panel.corner_radius_bottom_right = radius
 	panel.content_margin_left = 12
 	panel.content_margin_right = 12
-	panel.content_margin_top = 6
+	panel.content_margin_top = 7
 	panel.content_margin_bottom = 8
-	panel.shadow_color = Color(0.0, 0.0, 0.0, 0.45)
+	panel.shadow_color = Color(0.0, 0.0, 0.0, 0.38)
 	panel.shadow_size = 10
 	panel.shadow_offset = Vector2(0, 4)
 	_cached_styles[key] = panel
 	return panel
 
 
-static func _titlebar_stylebox(is_conduit: bool, radius: int) -> StyleBoxFlat:
-	var key := "title_%s_%d" % [str(is_conduit), radius]
+static func _titlebar_stylebox(is_conduit: bool, radius: int, header_tint: Color = WorkspaceTheme.HEADER_FILL) -> StyleBoxFlat:
+	var key := "title_%s_%d_%s" % [str(is_conduit), radius, header_tint.to_html(false)]
 	if _cached_styles.has(key):
 		return _cached_styles[key]
 	var header := StyleBoxFlat.new()
-	header.bg_color = WorkspaceTheme.HEADER_FILL
-	header.border_color = WorkspaceTheme.NODE_EDGE
-	header.border_width_left = 1
-	header.border_width_right = 1
-	header.border_width_top = 1
-	header.border_width_bottom = 1 if is_conduit else 0
+	header.bg_color = header_tint
+	header.border_color = Color.TRANSPARENT if is_conduit else WorkspaceTheme.BORDER_STRONG
+	header.border_width_left = 0 if is_conduit else 1
+	header.border_width_right = 0 if is_conduit else 1
+	header.border_width_top = 0 if is_conduit else 1
+	header.border_width_bottom = 0
 	header.corner_radius_top_left = radius
 	header.corner_radius_top_right = radius
 	if is_conduit:
 		header.corner_radius_bottom_left = radius
 		header.corner_radius_bottom_right = radius
-		header.shadow_color = Color(0.0, 0.0, 0.0, 0.45)
+		header.shadow_color = Color(0.0, 0.0, 0.0, 0.38)
 		header.shadow_size = 10
 		header.shadow_offset = Vector2(0, 4)
-	header.content_margin_left = 14 if is_conduit else 12
-	header.content_margin_right = 14 if is_conduit else 12
-	header.content_margin_top = 7 if is_conduit else 6
-	header.content_margin_bottom = 7 if is_conduit else 6
+	header.content_margin_left = 16 if is_conduit else 12
+	header.content_margin_right = 16 if is_conduit else 12
+	header.content_margin_top = 8 if is_conduit else 6
+	header.content_margin_bottom = 8 if is_conduit else 6
 	_cached_styles[key] = header
 	return header
+
+
+static func _cached_header_band(bg: Color, radius: int) -> StyleBoxFlat:
+	var key := "hdrband_%s_%d" % [bg.to_html(false), radius]
+	if _cached_styles.has(key):
+		return _cached_styles[key]
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.set_border_width_all(0)
+	s.corner_radius_top_left = radius
+	s.corner_radius_top_right = radius
+	s.corner_radius_bottom_left = 0
+	s.corner_radius_bottom_right = 0
+	_cached_styles[key] = s
+	return s
 
 
 static func _cached_flat(key: String, bg: Color, radius: int, border_w: int) -> StyleBoxFlat:

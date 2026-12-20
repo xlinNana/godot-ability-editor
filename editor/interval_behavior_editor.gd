@@ -60,8 +60,11 @@ var resource_inspection: Callable
 var _kind: int = Track.Kind.BEHAVIOR
 var _behavior: Resource
 var _description_label: Label
+var _section_label: Label
+var _type_selector: OptionButton
 var _watched_resource: Resource
 var _parameters: EditorInspector
+var _polish_pending: bool = false
 var _disposed: bool = false
 
 
@@ -72,6 +75,7 @@ func _enter_tree() -> void:
 	_refresh_description()
 	if is_instance_valid(_parameters) and _behavior != null and _parameters.get_edited_object() != _behavior:
 		_parameters.edit(_behavior)
+		_queue_polish_parameters()
 
 
 func _notification(what: int) -> void:
@@ -220,11 +224,39 @@ static func behavior_description(behavior: Resource, track_kind: int = -1) -> St
 	return "自定义区间行为「%s」，在区间起止帧内持续生效，结束或打断时自动清理。" % label if not label.is_empty() else "自定义区间行为，在区间起止帧内持续生效，结束或打断时自动清理。"
 
 
+func _section_title_for_behavior(kind: int, behavior: Resource) -> String:
+	if behavior is Movement:
+		return "运动参数"
+	if behavior is SystemState or kind == Track.Kind.STATE:
+		return "系统状态"
+	if behavior is Tag or kind == Track.Kind.TAG:
+		return "动作标签"
+	if behavior is Blueprint or kind == Track.Kind.BLUEPRINT:
+		return "蓝图配置"
+	if behavior is CustomEvent:
+		return "事件参数"
+	return "行为参数"
+
+
 func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -> void:
 	_clear_watch()
 	_disposed = false
+	_polish_pending = false
 	_kind = kind
 	_behavior = behavior
+	_description_label = null
+	_section_label = null
+	_type_selector = null
+	if is_instance_valid(_parameters):
+		_parameters.edit(null)
+	_parameters = null
+	for child in get_children():
+		remove_child(child)
+		child.queue_free()
+
+	theme = WorkspaceTheme.workspace()
+	add_theme_constant_override("separation", 10)
+
 	var types: Array = available_types_for_track(kind)
 	var script: Script = behavior.get_script() if behavior != null else null
 	var selected := -1
@@ -234,23 +266,29 @@ func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -
 			break
 	var single_bound_type: bool = types.size() == 1 and selected == 0
 
-	var heading := Label.new()
-	heading.text = types[0].label if single_bound_type else ("系统状态" if kind == Track.Kind.STATE else "区间行为")
-	heading.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_TITLE)
-	add_child(heading)
-	_description_label = Label.new()
-	_description_label.name = "IntervalBehaviorDescription"
-	_description_label.theme_type_variation = "TimelineMutedLabel"
-	_description_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	add_child(_description_label)
-	_refresh_description()
+	# Type selector card (hidden for single-type tracks like State/Tag/Blueprint)
+	var type_section := VBoxContainer.new()
+	type_section.name = "IntervalBehaviorTypeSection"
+	type_section.add_theme_constant_override("separation", 5)
+	var type_heading := Label.new()
+	type_heading.text = "系统状态" if kind == Track.Kind.STATE else "行为类型"
+	type_heading.theme_type_variation = "TimelineMutedLabel"
+	type_heading.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+	type_section.add_child(type_heading)
+
+	var type_card := PanelContainer.new()
+	type_card.name = "IntervalBehaviorTypeCard"
+	type_card.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_MD, Vector2(10, 7)))
+	type_section.add_child(type_card)
 
 	var type_row := HBoxContainer.new()
 	type_row.name = "IntervalBehaviorTypeRow"
 	type_row.add_theme_constant_override("separation", 8)
+	type_card.add_child(type_row)
 	var type_label := Label.new()
-	type_label.text = "系统状态" if kind == Track.Kind.STATE else "行为类型"
-	type_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	type_label.text = "类型"
+	type_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+	type_label.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	type_row.add_child(type_label)
 	var options := OptionButton.new()
 	options.name = "IntervalBehaviorType"
@@ -258,7 +296,9 @@ func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -
 	options.clip_text = true
 	options.tooltip_text = "状态轨道只标记既定系统状态。" if kind == Track.Kind.STATE else "选择需要配置参数的逻辑行为。"
 	type_row.add_child(options)
-	add_child(type_row)
+	_type_selector = options
+	add_child(type_section)
+
 	for index in range(types.size()):
 		options.add_item(types[index].label)
 		options.set_item_tooltip(index, types[index].get("description", ""))
@@ -270,9 +310,7 @@ func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -
 		options.add_item(current)
 		options.set_item_disabled(selected, true)
 	options.select(selected)
-	# Fixed single-type tracks select their concrete function directly in the
-	# parameter editor below (matching State tracks). Keep the type selector
-	# available for missing/legacy bindings or tracks with multiple types.
+	type_section.visible = not single_bound_type
 	type_row.visible = not single_bound_type
 	options.visible = not single_bound_type
 	options.disabled = types.is_empty() or single_bound_type or (kind == Track.Kind.TAG and not TagBridge.is_available())
@@ -289,25 +327,210 @@ func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -
 
 	_watched_resource = watch_resource
 	_attach_watch()
-	if behavior != null and Engine.is_editor_hint():
-		_parameters = EditorInspector.new()
-		_parameters.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		_parameters.follow_focus = false
-		_parameters.focus_mode = Control.FOCUS_NONE
-		_parameters.property_edited.connect(func(_property: String) -> void: _refresh_description())
-		_parameters.resource_selected.connect(func(resource: Resource, _path: String) -> void:
-			if resource_inspection.is_valid(): resource_inspection.call(resource)
-			else: EditorInterface.edit_resource(resource))
-		add_child(_parameters)
-		_parameters.edit.call_deferred(behavior)
-	add_child(HSeparator.new())
+
+	if behavior != null:
+		var param_section := VBoxContainer.new()
+		param_section.name = "IntervalBehaviorParamSection"
+		param_section.add_theme_constant_override("separation", 5)
+		add_child(param_section)
+
+		_section_label = Label.new()
+		_section_label.name = "IntervalBehaviorSectionTitle"
+		_section_label.text = _section_title_for_behavior(kind, behavior)
+		_section_label.theme_type_variation = "TimelineMutedLabel"
+		_section_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		param_section.add_child(_section_label)
+
+		var param_card := PanelContainer.new()
+		param_card.name = "IntervalBehaviorParamCard"
+		param_card.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_MD, Vector2(6, 4)))
+		param_section.add_child(param_card)
+
+		if Engine.is_editor_hint():
+			_parameters = EditorInspector.new()
+			_parameters.name = "IntervalBehaviorParameters"
+			_parameters.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+			_parameters.follow_focus = false
+			_parameters.focus_mode = Control.FOCUS_NONE
+			_parameters.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+			_parameters.property_edited.connect(func(_property: String) -> void:
+				_refresh_description()
+				_queue_polish_parameters())
+			_parameters.child_entered_tree.connect(func(_child: Node) -> void: _queue_polish_parameters())
+			_parameters.resource_selected.connect(func(resource: Resource, _path: String) -> void:
+				if resource_inspection.is_valid(): resource_inspection.call(resource)
+				else: EditorInterface.edit_resource(resource))
+			param_card.add_child(_parameters)
+			_parameters.edit.call_deferred(behavior)
+			call_deferred("_queue_polish_parameters")
+		else:
+			_build_standalone_parameter_list(param_card, behavior)
+
+	_refresh_description()
+
+
+func _build_standalone_parameter_list(parent_card: PanelContainer, behavior: Resource) -> void:
+	var value_rows: Array[Dictionary] = []
+	var bool_rows: Array[Dictionary] = []
+	for prop in behavior.get_property_list():
+		var usage: int = int(prop.get("usage", 0))
+		if (usage & PROPERTY_USAGE_EDITOR) == 0:
+			continue
+		var prop_name := String(prop.get("name", ""))
+		if prop_name in ["script", "resource_name", "resource_path", "resource_local_to_scene"]:
+			continue
+		if int(prop.get("type", TYPE_NIL)) == TYPE_BOOL:
+			bool_rows.append(prop)
+		else:
+			value_rows.append(prop)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 0)
+	parent_card.add_child(box)
+	var all_rows := value_rows + bool_rows
+	for idx in range(all_rows.size()):
+		var prop: Dictionary = all_rows[idx]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		var row_margin := MarginContainer.new()
+		row_margin.add_theme_constant_override("margin_left", 6)
+		row_margin.add_theme_constant_override("margin_right", 6)
+		row_margin.add_theme_constant_override("margin_top", 5)
+		row_margin.add_theme_constant_override("margin_bottom", 5)
+		row_margin.add_child(row)
+		var prop_name := String(prop.get("name", ""))
+		var lbl := Label.new()
+		lbl.text = prop_name
+		lbl.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(lbl)
+		var prop_type := int(prop.get("type", TYPE_NIL))
+		var cur_val: Variant = behavior.get(prop_name)
+		if prop_type == TYPE_BOOL:
+			var toggle := CheckButton.new()
+			toggle.focus_mode = Control.FOCUS_NONE
+			toggle.set_pressed_no_signal(bool(cur_val))
+			toggle.toggled.connect(func(v: bool) -> void: behavior.set(prop_name, v))
+			row.add_child(toggle)
+		elif prop_type == TYPE_INT and int(prop.get("hint", PROPERTY_HINT_NONE)) == PROPERTY_HINT_ENUM:
+			var opt := OptionButton.new()
+			var items := String(prop.get("hint_string", "")).split(",")
+			for i in range(items.size()):
+				opt.add_item(items[i].get_slice(":", 0))
+			if cur_val is int and cur_val >= 0 and cur_val < opt.item_count:
+				opt.select(cur_val)
+			opt.item_selected.connect(func(i: int) -> void: behavior.set(prop_name, i))
+			row.add_child(opt)
+		elif prop_type in [TYPE_INT, TYPE_FLOAT]:
+			var spin := SpinBox.new()
+			spin.step = 1.0 if prop_type == TYPE_INT else 0.05
+			spin.min_value = -10000.0
+			spin.max_value = 10000.0
+			spin.allow_greater = true
+			spin.allow_lesser = true
+			spin.value = float(cur_val)
+			spin.value_changed.connect(func(v: float) -> void: behavior.set(prop_name, int(roundi(v)) if prop_type == TYPE_INT else v))
+			row.add_child(spin)
+		else:
+			var edit := LineEdit.new()
+			edit.text = str(cur_val)
+			edit.custom_minimum_size.x = 110
+			edit.text_submitted.connect(func(v: String) -> void: behavior.set(prop_name, StringName(v) if prop_type == TYPE_STRING_NAME else v))
+			row.add_child(edit)
+		box.add_child(row_margin)
+		if idx < all_rows.size() - 1:
+			var sep := HSeparator.new()
+			sep.add_theme_constant_override("separation", 1)
+			box.add_child(sep)
+
+
+func _queue_polish_parameters() -> void:
+	if _disposed or _polish_pending or not is_instance_valid(_parameters):
+		return
+	_polish_pending = true
+	call_deferred("_polish_parameters_inspector")
+
+
+func _polish_parameters_inspector() -> void:
+	_polish_pending = false
+	if _disposed or not is_instance_valid(_parameters):
+		return
+	var ws_theme := WorkspaceTheme.workspace()
+	var toggle_on := ws_theme.get_icon("checked", "CheckButton")
+	var toggle_off := ws_theme.get_icon("unchecked", "CheckButton")
+	var toggle_on_dis := ws_theme.get_icon("checked_disabled", "CheckButton")
+	var toggle_off_dis := ws_theme.get_icon("unchecked_disabled", "CheckButton")
+	var props: Array[Control] = []
+	_collect_editor_properties(_parameters, props)
+	var row_divider := StyleBoxFlat.new()
+	row_divider.bg_color = Color.TRANSPARENT
+	row_divider.border_color = Color(WorkspaceTheme.BORDER_SUBTLE.r, WorkspaceTheme.BORDER_SUBTLE.g, WorkspaceTheme.BORDER_SUBTLE.b, 0.65)
+	row_divider.border_width_bottom = 1
+	row_divider.content_margin_left = 4
+	row_divider.content_margin_right = 4
+	row_divider.content_margin_top = 4
+	row_divider.content_margin_bottom = 5
+	var last_row := StyleBoxFlat.new()
+	last_row.bg_color = Color.TRANSPARENT
+	last_row.content_margin_left = 4
+	last_row.content_margin_right = 4
+	last_row.content_margin_top = 4
+	last_row.content_margin_bottom = 4
+	for idx in range(props.size()):
+		var prop_ctrl := props[idx]
+		if not is_instance_valid(prop_ctrl):
+			continue
+		var style := row_divider if idx < props.size() - 1 else last_row
+		prop_ctrl.add_theme_stylebox_override("bg", style)
+		prop_ctrl.add_theme_stylebox_override("bg_selected", style)
+		_upgrade_checkboxes_to_switches(prop_ctrl, toggle_on, toggle_off, toggle_on_dis, toggle_off_dis)
+
+
+func _collect_editor_properties(node: Node, out: Array[Control]) -> void:
+	if not is_instance_valid(node):
+		return
+	for child in node.get_children():
+		if child is EditorProperty and (child as Control).visible:
+			out.append(child as Control)
+		else:
+			_collect_editor_properties(child, out)
+
+
+func _upgrade_checkboxes_to_switches(node: Node, on_icon: Texture2D, off_icon: Texture2D, on_dis: Texture2D, off_dis: Texture2D) -> void:
+	if not is_instance_valid(node):
+		return
+	for child in node.get_children():
+		if child is CheckBox and not (child is CheckButton):
+			var cb := child as CheckBox
+			cb.text = ""
+			cb.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			cb.focus_mode = Control.FOCUS_NONE
+			if on_icon != null:
+				cb.add_theme_icon_override("checked", on_icon)
+			if off_icon != null:
+				cb.add_theme_icon_override("unchecked", off_icon)
+			if on_dis != null:
+				cb.add_theme_icon_override("checked_disabled", on_dis)
+			if off_dis != null:
+				cb.add_theme_icon_override("unchecked_disabled", off_dis)
+			cb.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+			cb.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+			cb.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+			cb.add_theme_stylebox_override("hover_pressed", StyleBoxEmpty.new())
+			cb.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		else:
+			_upgrade_checkboxes_to_switches(child, on_icon, off_icon, on_dis, off_dis)
 
 
 func _refresh_description() -> void:
 	if is_queued_for_deletion():
 		return
+	var desc := behavior_description(_behavior, _kind)
+	if is_instance_valid(_section_label):
+		_section_label.tooltip_text = desc
+	if is_instance_valid(_type_selector):
+		_type_selector.tooltip_text = desc
 	if is_instance_valid(_description_label):
-		_description_label.text = behavior_description(_behavior, _kind)
+		_description_label.text = desc
 
 
 func _attach_watch() -> void:

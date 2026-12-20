@@ -16,6 +16,10 @@ signal copy_requested
 signal paste_requested(row: int, frame: int)
 signal interval_create_requested(row: int, frame: int)
 signal track_create_requested(kind: int)
+signal zoom_changed(value: float)
+signal animation_bar_selected_changed(selected: bool)
+signal animation_bar_open_requested
+
 const BlueprintBehavior = preload("res://addons/ability_editor/blueprint/interval_behavior.gd")
 const IntervalBehaviorEditor = preload("res://addons/ability_editor/editor/interval_behavior_editor.gd")
 const Track = preload("res://addons/ability_editor/resources/action_track.gd")
@@ -24,13 +28,25 @@ const SystemState = preload("res://addons/ability_editor/resources/behaviors/sys
 const Movement = preload("res://addons/ability_editor/resources/behaviors/movement_policy.gd")
 const Palette = preload("res://addons/ability_editor/editor/timeline_theme.gd")
 const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
+
 const EDGE_HIT_MARGIN: float = 9.0
 const TRACK_DRAG_THRESHOLD: float = 5.0
-const HEADER_WIDTH: float = 188.0
-const CONTENT_LEFT: float = HEADER_WIDTH + 8.0
-const CONTENT_RIGHT: float = 20.0
+const HEADER_WIDTH: float = 164.0
+const CONTENT_LEFT: float = HEADER_WIDTH + 10.0
+const CONTENT_RIGHT: float = 16.0
+const RULER_HEIGHT: float = 32.0
+const ROW_HEIGHT: float = 34.0
+const MASTER_ANIM_ROW_Y: float = RULER_HEIGHT
+const TRACKS_TOP: float = RULER_HEIGHT + ROW_HEIGHT
+const BAR_HEIGHT: float = 22.0
+const BAR_Y_OFFSET: float = (ROW_HEIGHT - BAR_HEIGHT) * 0.5
+const BAR_RADIUS: int = 6
+const BASE_OUT_OF_RANGE_RATIO: float = 0.16
+const ZOOM_MIN: float = 0.5
+const ZOOM_MAX: float = 4.0
 const HOVER_HINT_OFFSET := Vector2(14.0, 18.0)
 const HOVER_HINT_MAX_WIDTH: float = 340.0
+
 const TEXT := Palette.TEXT
 const MUTED := Palette.MUTED
 const BLUE := Palette.ACCENT
@@ -39,11 +55,16 @@ const BEHAVIOR_COLOR := Palette.TRACK_BEHAVIOR
 const TAG_COLOR := Palette.TRACK_TAG
 const BLUEPRINT_COLOR := Palette.TRACK_BLUEPRINT
 const CONFLICT := Palette.CONFLICT
-enum MenuAction { EDIT_EVENT, DELETE, CREATE_INTERVAL, CREATE_TRACK, TOGGLE_TRACK }
+
+enum MenuAction { EDIT_EVENT, DELETE, CREATE_INTERVAL, CREATE_TRACK, TOGGLE_TRACK, SELECT_ANIM_BAR }
+
 var clip: Resource
 var playhead: float = 0.0
+var zoom: float = 1.0
 var selected_item: Resource
 var selected_track: int = -1
+var animation_bar_selected: bool = false
+var _hover_master_anim: bool = false
 var _hit_regions: Array[Dictionary] = []
 var _drag_item: Resource
 var _drag_kind: String
@@ -75,15 +96,21 @@ var _hover_meta: Label
 var _hover_hint_key: String = ""
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED and clip != null and zoom > 1.005:
+		call_deferred("_update_minimum_size")
+
+
 func _ready() -> void:
 	ensure_interaction()
 
 
 func ensure_interaction() -> void:
 	focus_mode = Control.FOCUS_ALL
-	tooltip_text = "双击名称重命名 · 拖动轨道标题排序 · 右键新建或删除 · Ctrl+C / Ctrl+V 复制粘贴"
+	tooltip_text = "双击名称重命名 · 拖动轨道标题排序 · 右键新建或删除 · Ctrl+滚轮缩放 · Ctrl+C / Ctrl+V 复制粘贴"
 	if not mouse_exited.is_connected(_on_mouse_exited): mouse_exited.connect(_on_mouse_exited)
 	if not visibility_changed.is_connected(_on_visibility_changed): visibility_changed.connect(_on_visibility_changed)
+	if not resized.is_connected(queue_redraw): resized.connect(queue_redraw)
 	if _menu == null:
 		_menu = PopupMenu.new()
 		_menu.id_pressed.connect(_on_menu_action)
@@ -148,6 +175,17 @@ func _on_visibility_changed() -> void:
 		_hide_hover_hint()
 
 
+func set_zoom(value: float, notify: bool = false) -> void:
+	var clamped := clampf(value, ZOOM_MIN, ZOOM_MAX)
+	if is_equal_approx(zoom, clamped):
+		return
+	zoom = clamped
+	_update_minimum_size()
+	queue_redraw()
+	if notify:
+		zoom_changed.emit(zoom)
+
+
 func set_clip(value: Resource) -> void:
 	if clip != value:
 		_finish_rename(false)
@@ -162,6 +200,7 @@ func set_clip(value: Resource) -> void:
 	_hover_kind = ""
 	_hover_track = -1
 	_hover_toggle_track = -1
+	_hover_master_anim = false
 	_hover_hint_key = ""
 	_hide_hover_hint()
 	mouse_default_cursor_shape = Control.CURSOR_ARROW
@@ -169,8 +208,43 @@ func set_clip(value: Resource) -> void:
 	if selected_item != null and not _contains_item(selected_item): clear_selection()
 	if selected_track >= 0 and (clip == null or selected_track >= clip.track_count()): clear_selection()
 	if _rename_item != null and not _rename_target_exists(): _finish_rename(false)
-	custom_minimum_size = Vector2(650, 65 + (clip.track_count() if clip != null else 1) * 38)
+	_update_minimum_size()
 	queue_redraw()
+
+
+func _viewport_width() -> float:
+	var parent_ctrl := get_parent() as Control
+	if parent_ctrl is ScrollContainer and parent_ctrl.size.x > 1.0:
+		return maxf(650.0, parent_ctrl.size.x - 2.0)
+	return maxf(650.0, size.x)
+
+
+func _pixels_per_frame() -> float:
+	var total := maxf(1.0, float(clip.total_frames)) if clip != null else 30.0
+	var active_span := maxf(240.0, _viewport_width() - CONTENT_LEFT - CONTENT_RIGHT) * (1.0 - BASE_OUT_OF_RANGE_RATIO)
+	return clampf((active_span / total) * zoom, 3.0, 72.0)
+
+
+func _update_minimum_size() -> void:
+	var track_rows := maxi(clip.track_count(), 1) if clip != null else 1
+	var target_h := TRACKS_TOP + float(track_rows) * ROW_HEIGHT + 14.0
+	var target_w := 650.0
+	if clip != null and zoom > 1.005:
+		var total := maxf(1.0, float(clip.total_frames))
+		target_w = maxf(650.0, CONTENT_LEFT + total * _pixels_per_frame() / (1.0 - BASE_OUT_OF_RANGE_RATIO) + CONTENT_RIGHT)
+	var next_min := Vector2(target_w, target_h)
+	if absf(custom_minimum_size.x - next_min.x) > 0.5 or absf(custom_minimum_size.y - next_min.y) > 0.5:
+		custom_minimum_size = next_min
+
+
+static func _join_distinct_label(custom_name: String, fallback_label: String) -> String:
+	var custom := custom_name.strip_edges()
+	var base := fallback_label.strip_edges()
+	if custom.is_empty():
+		return base
+	if base.is_empty() or custom.nocasecmp_to(base) == 0:
+		return custom
+	return "%s · %s" % [custom, base]
 
 
 func _interval_name(item: Resource) -> String:
@@ -178,16 +252,29 @@ func _interval_name(item: Resource) -> String:
 		return item.behavior.graph.display_name if item.behavior.graph != null else "未绑定蓝图"
 	if item.behavior is SystemState:
 		var state_label := SystemState.state_name(item.behavior.state)
-		return state_label if item.display_name.is_empty() else "%s · %s" % [item.display_name, state_label]
+		return _join_distinct_label(item.display_name, state_label)
 	if item.behavior is Movement:
 		var mode_label := Movement.mode_name(item.behavior.mode)
-		return mode_label if item.display_name.is_empty() else "%s · %s" % [item.display_name, mode_label]
+		return _join_distinct_label(item.display_name, mode_label)
 	if _track_kind(item.track) == Track.Kind.TAG:
 		var label := TagBridge.behavior_label(item.behavior)
-		return label if item.display_name.is_empty() else "%s · %s" % [item.display_name, label]
+		return _join_distinct_label(item.display_name, label)
 	if not item.display_name.is_empty(): return item.display_name
 	var behavior_name := IntervalBehaviorEditor.behavior_name(item.behavior)
 	return String(item.id) if behavior_name.is_empty() else behavior_name
+
+
+func _event_label(item: Resource) -> String:
+	if item == null:
+		return ""
+	if item.behavior != null:
+		var ev_name: Variant = item.behavior.get("event_name")
+		if (ev_name is StringName or ev_name is String) and not String(ev_name).strip_edges().is_empty():
+			return String(ev_name).strip_edges()
+		var behavior_name := IntervalBehaviorEditor.behavior_name(item.behavior)
+		if not behavior_name.is_empty():
+			return behavior_name
+	return String(item.id)
 
 
 func _rename_target_exists() -> bool:
@@ -202,7 +289,7 @@ func _try_rename_at(point: Vector2) -> bool:
 		if row < 0: return false
 		select_track(row)
 		if row >= clip.tracks.size() or clip.tracks[row] == null: return false
-		_begin_rename(clip.tracks[row], true, Rect2(54, 40 + row * 38, HEADER_WIDTH - 62, 26))
+		_begin_rename(clip.tracks[row], true, Rect2(24, _track_y(row) + 4.0, HEADER_WIDTH - 30.0, 26))
 		return true
 	var hits := _hits_at(point)
 	if not hits.is_empty() and hits[0].interval and hits[0].rect.has_point(point):
@@ -275,46 +362,96 @@ func _contains_item(item: Resource) -> bool:
 
 
 func clear_selection() -> void:
+	var was_anim_selected := animation_bar_selected
 	selected_item = null
 	selected_track = -1
+	animation_bar_selected = false
 	queue_redraw()
+	if was_anim_selected:
+		animation_bar_selected_changed.emit(false)
 
 
 func select_item(item: Resource, notify: bool = true) -> void:
 	if not _contains_item(item): return
+	var was_anim_selected := animation_bar_selected
 	selected_item = item
 	selected_track = -1
+	animation_bar_selected = false
 	queue_redraw()
+	if was_anim_selected and notify:
+		animation_bar_selected_changed.emit(false)
 	if notify: item_selected.emit(item)
 
 
 func select_track(index: int, notify: bool = true) -> void:
 	if clip == null or index < 0 or index >= clip.track_count(): return
+	var was_anim_selected := animation_bar_selected
 	selected_item = null
 	selected_track = index
+	animation_bar_selected = false
 	queue_redraw()
+	if was_anim_selected and notify:
+		animation_bar_selected_changed.emit(false)
 	if notify: track_selected.emit(index)
+
+
+func select_animation_bar(notify: bool = true) -> void:
+	if clip == null:
+		return
+	var changed := not animation_bar_selected or selected_item != null or selected_track >= 0
+	selected_item = null
+	selected_track = -1
+	animation_bar_selected = true
+	queue_redraw()
+	if notify and changed:
+		animation_bar_selected_changed.emit(true)
 
 
 func active_track() -> int:
 	return selected_item.track if selected_item != null else maxi(0, selected_track)
 
 
-func _x(frame: float) -> float:
-	return CONTENT_LEFT + (size.x - CONTENT_LEFT - CONTENT_RIGHT) * frame / maxf(1.0, clip.total_frames)
+func _x(frame_pos: float) -> float:
+	return CONTENT_LEFT + frame_pos * _pixels_per_frame()
 
 
-func _frame(position: float) -> int:
-	return clampi(roundi((position - CONTENT_LEFT) / maxf(1.0, size.x - CONTENT_LEFT - CONTENT_RIGHT) * clip.total_frames), 0, clip.total_frames)
+func _frame(x_pos: float) -> int:
+	if clip == null:
+		return 0
+	return clampi(roundi((x_pos - CONTENT_LEFT) / maxf(0.001, _pixels_per_frame())), 0, clip.total_frames)
+
+
+func _track_y(row: int) -> float:
+	return TRACKS_TOP + float(row) * ROW_HEIGHT
+
+
+func _is_master_anim_row(point: Vector2) -> bool:
+	return point.y >= MASTER_ANIM_ROW_Y and point.y < TRACKS_TOP
+
+
+func _master_anim_rect() -> Rect2:
+	if clip == null:
+		return Rect2()
+	var end_x := _x(clip.total_frames)
+	var anim_w := maxf(12.0, end_x - _x(0.0))
+	return Rect2(_x(0.0), MASTER_ANIM_ROW_Y + BAR_Y_OFFSET, anim_w, BAR_HEIGHT)
+
+
+func _master_anim_hit(point: Vector2) -> bool:
+	return clip != null and _is_master_anim_row(point) and (point.x < HEADER_WIDTH or _master_anim_rect().has_point(point))
 
 
 func _track_at(point: Vector2) -> int:
-	var row := floori((point.y - 35.0) / 38.0)
-	return row if point.y >= 35 and row >= 0 and row < clip.track_count() else -1
+	if clip == null or point.y < TRACKS_TOP:
+		return -1
+	var row := floori((point.y - TRACKS_TOP) / ROW_HEIGHT)
+	return row if row >= 0 and row < clip.track_count() else -1
 
 
 func _drop_track_at(y: float) -> int:
-	return clampi(floori((y - 35.0) / 38.0), 0, clip.track_count() - 1)
+	if clip == null or clip.track_count() <= 0:
+		return 0
+	return clampi(floori((y - TRACKS_TOP) / ROW_HEIGHT), 0, clip.track_count() - 1)
 
 
 func _reset_drag() -> void:
@@ -376,12 +513,17 @@ func _interval_rect(item: Resource) -> Rect2:
 	var end: int = preview.get("end_frame", item.end_frame)
 	var row: int = preview.get("track", item.track)
 	if row < 0: row = item.track
-	return Rect2(_x(start), 41 + row * 38, maxf(4.0, _x(end) - _x(start)), 26)
+	var x0 := _x(start)
+	var x1 := _x(end)
+	var raw_w := x1 - x0
+	if raw_w > 10.0:
+		return Rect2(x0 + 1.0, _track_y(row) + BAR_Y_OFFSET, raw_w - 2.0, BAR_HEIGHT)
+	return Rect2(x0, _track_y(row) + BAR_Y_OFFSET, maxf(6.0, raw_w), BAR_HEIGHT)
 
 
 func _event_point(item: Resource) -> Vector2:
-	var frame: int = _ghost.get("frame", item.frame) if item == _drag_item else item.frame
-	return Vector2(_x(frame), 54 + item.track * 38)
+	var frame_pos: int = _ghost.get("frame", item.frame) if item == _drag_item else item.frame
+	return Vector2(_x(frame_pos), _track_y(item.track) + ROW_HEIGHT * 0.5)
 
 
 func _rebuild_hit_regions() -> void:
@@ -392,7 +534,7 @@ func _rebuild_hit_regions() -> void:
 		if item != null: _hit_regions.append({"rect": _interval_rect(item), "item": item, "interval": true})
 	for item in clip.events:
 		if item != null:
-			_hit_regions.append({"rect": Rect2(_event_point(item) - Vector2(9, 12), Vector2(18, 24)), "item": item, "interval": false})
+			_hit_regions.append({"rect": Rect2(_event_point(item) - Vector2(9, 11), Vector2(18, 22)), "item": item, "interval": false})
 
 
 func _interval_drag_kind(rect: Rect2, point: Vector2) -> String:
@@ -421,12 +563,15 @@ func _update_hover(point: Vector2) -> void:
 	var hits := _hits_at(point) if clip != null else []
 	_hover_item = hits[0].item if not hits.is_empty() else null
 	_hover_kind = hits[0].get("kind", "frame") if not hits.is_empty() else ""
+	_hover_master_anim = hits.is_empty() and _master_anim_hit(point)
 	if _hover_item != _prev_hover_item:
 		_prev_hover_item = _hover_item
 		_hover_fade = 0.0
 		set_process(_hover_item != null)
 	var kind := _drag_kind if _drag_item != null else _hover_kind
 	if _hover_toggle_track >= 0 and _drag_track < 0 and _drag_item == null:
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	elif _hover_master_anim and _drag_track < 0 and _drag_item == null:
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	elif _drag_track >= 0 or _hover_track >= 0:
 		mouse_default_cursor_shape = Control.CURSOR_MOVE
@@ -440,6 +585,7 @@ func _update_hover(point: Vector2) -> void:
 func _on_mouse_exited() -> void:
 	_hover_track = -1
 	_hover_toggle_track = -1
+	_hover_master_anim = false
 	_hover_item = null
 	_prev_hover_item = null
 	_hover_fade = 0.0
@@ -476,14 +622,15 @@ func hover_info_at(at_position: Vector2) -> Dictionary:
 	var track_disabled := not _track_enabled(hit.item.track)
 	var disabled_suffix := "（轨道已禁用）" if track_disabled else ""
 	if not hit.interval:
-		var event_title := "帧事件 · %s（第 %s 帧）%s" % [hit.item.id, hit.item.frame, disabled_suffix]
+		var ev_label := _event_label(hit.item)
+		var event_title := "帧事件 · %s（第 %s 帧）%s" % [ev_label, hit.item.frame, disabled_suffix]
 		var event_desc := IntervalBehaviorEditor.behavior_description(hit.item.behavior, Track.Kind.BEHAVIOR) if hit.item.behavior != null else "未绑定帧事件行为，请在配置页选择。"
 		var event_meta := "拖动调整触发帧 · 右键编辑或删除"
 		return {
 			"title": event_title,
 			"description": event_desc,
 			"meta": event_meta,
-			"accent": MUTED if track_disabled else BEHAVIOR_COLOR,
+			"accent": Palette.MUTED if track_disabled else Palette.TRACK_BEHAVIOR,
 			"text": "%s\n%s\n%s" % [event_title, event_desc, event_meta],
 		}
 	var gesture := "拖动中部移动区间，可移到同类型轨道"
@@ -491,16 +638,16 @@ func hover_info_at(at_position: Vector2) -> Dictionary:
 	elif hit.kind == "end_frame": gesture = "拖动右手柄调整结束帧"
 	var length: int = hit.item.end_frame - hit.item.start_frame
 	var action_hint := "在配置页选择区间行为；双击可设置区间名称"
-	var accent := BEHAVIOR_COLOR
+	var accent := Palette.TRACK_BEHAVIOR
 	if hit.item.behavior is BlueprintBehavior:
 		action_hint = "双击进入蓝图编辑"
-		accent = BLUEPRINT_COLOR
+		accent = Palette.TRACK_BLUEPRINT
 	elif hit.item.behavior is SystemState:
 		action_hint = "在配置页选择系统状态；双击可设置区间名称"
-		accent = STATE_COLOR
+		accent = Palette.TRACK_STATE
 	elif _track_kind(hit.item.track) == Track.Kind.TAG:
 		action_hint = "在配置页选择 Tag；双击可设置区间名称"
-		accent = TAG_COLOR
+		accent = Palette.TRACK_TAG
 	elif hit.item.behavior is Movement:
 		action_hint = "在配置页选择运动方式与参数；双击可设置区间名称"
 	var title := interval_title(hit.item) + disabled_suffix
@@ -510,7 +657,7 @@ func hover_info_at(at_position: Vector2) -> Dictionary:
 		"title": title,
 		"description": description,
 		"meta": meta,
-		"accent": MUTED if track_disabled else accent,
+		"accent": Palette.MUTED if track_disabled else accent,
 		"text": "%s\n%s\n%s" % [title, description, meta],
 	}
 
@@ -603,17 +750,21 @@ func _update_hover_hint(point: Vector2) -> void:
 func _get_tooltip(at_position: Vector2) -> String:
 	if is_instance_valid(_hover_hint) and _hover_hint.visible:
 		return ""
+	if clip != null and _is_master_anim_row(at_position):
+		var anim_label := String(clip.animation_name) if not String(clip.animation_name).is_empty() else "未绑定动画"
+		var duration_s: float = float(clip.duration_seconds()) if float(clip.frames_per_second) > 0.0 else 0.0
+		return "主动画轨道 · %s\n总帧数：%d 帧 · %.2fs（%.0f FPS）\n点击选中并在右侧检查器切换绑定动画；再次点击或右键可快速切换。" % [anim_label, clip.total_frames, duration_s, clip.frames_per_second]
 	if clip != null and at_position.x < HEADER_WIDTH:
 		var toggle_row := _track_toggle_at(at_position)
 		if toggle_row >= 0:
 			if _track_enabled(toggle_row):
-				return "已启用：%s\n点击禁用此轨道（运行时跳过该轨道的全部区间与帧事件）。" % _track_name(toggle_row)
-			return "已禁用：%s\n点击重新启用此轨道。" % _track_name(toggle_row)
+				return "已启用：%s\n点击圆点禁用此轨道（运行时跳过该轨道的全部区间与帧事件）。" % _track_name(toggle_row)
+			return "已禁用：%s\n点击圆点重新启用此轨道。" % _track_name(toggle_row)
 		var row := _track_at(at_position)
 		if row >= 0:
 			var desc := Track.kind_description(_track_kind(row))
 			var state_text := "" if _track_enabled(row) else "（已禁用）"
-			return "%s · %s%s\n%s\n拖动排序；双击名称重命名" % [_track_name(row), _track_type_name(row), state_text, desc] if not desc.is_empty() else "%s · %s%s\n拖动排序；双击名称重命名" % [_track_name(row), _track_type_name(row), state_text]
+			return "%s · %s%s\n%s\n拖动排序 · 双击名称重命名 · 点击左侧圆点启停" % [_track_name(row), _track_type_name(row), state_text, desc] if not desc.is_empty() else "%s · %s%s\n拖动排序 · 双击名称重命名" % [_track_name(row), _track_type_name(row), state_text]
 	var info := hover_info_at(at_position)
 	if not info.is_empty(): return info.text
 	return tooltip_text
@@ -623,16 +774,12 @@ func _track_enabled(row: int) -> bool:
 	return clip.is_track_enabled(row) if clip != null else true
 
 
-func _track_toggle_rect(row: int) -> Rect2:
-	return Rect2(10.0, 35.0 + row * 38.0 + 12.0, 24.0, 14.0)
-
-
 func _track_toggle_hit_rect(row: int) -> Rect2:
-	return Rect2(6.0, 35.0 + row * 38.0 + 6.0, 32.0, 26.0)
+	return Rect2(4.0, _track_y(row) + 5.0, 22.0, ROW_HEIGHT - 10.0)
 
 
 func _track_toggle_at(point: Vector2) -> int:
-	if clip == null or point.x < 0.0 or point.x >= 38.0: return -1
+	if clip == null or point.x < 0.0 or point.x > 26.0: return -1
 	var row := _track_at(point)
 	if row < 0: return -1
 	return row if _track_toggle_hit_rect(row).has_point(point) else -1
@@ -653,36 +800,54 @@ func _track_type_name(row: int) -> String:
 	return "行为轨道"
 
 
+func _track_short_type_name(row: int) -> String:
+	match _track_kind(row):
+		Track.Kind.STATE: return "状态轨"
+		Track.Kind.BLUEPRINT: return "蓝图轨"
+		Track.Kind.TAG: return "Tag轨"
+	return "行为轨"
+
+
 func _is_blueprint_track(row: int) -> bool:
 	return _track_kind(row) == Track.Kind.BLUEPRINT
 
 
 func _track_kind(row: int) -> int:
-	if row >= 0 and row < clip.tracks.size() and clip.tracks[row] != null: return clip.tracks[row].kind
+	if clip != null and row >= 0 and row < clip.tracks.size() and clip.tracks[row] != null: return clip.tracks[row].kind
 	return Track.Kind.BEHAVIOR
 
 
-func _box(key: String, fill: Color, border: Color, radius: int = 5, width: int = 1) -> StyleBoxFlat:
+func _track_accent(row: int) -> Color:
+	match _track_kind(row):
+		Track.Kind.STATE: return Palette.TRACK_STATE
+		Track.Kind.BLUEPRINT: return Palette.TRACK_BLUEPRINT
+		Track.Kind.TAG: return Palette.TRACK_TAG
+		_: return Palette.TRACK_BEHAVIOR
+
+
+func _box(key: String, fill: Color, border: Color, radius: int = BAR_RADIUS, width: int = 1) -> StyleBoxFlat:
 	if not _styles.has(key):
-		_styles[key] = StyleBoxFlat.new()
+		var s := StyleBoxFlat.new()
+		s.anti_aliasing = true
+		s.anti_aliasing_size = 0.75
+		_styles[key] = s
 	var style: StyleBoxFlat = _styles[key]
-	# Keep cached resources while allowing an open timeline to adopt a reloaded
-	# palette. Avoid change notifications during draws when nothing changed.
 	if style.bg_color != fill: style.bg_color = fill
 	if style.border_color != border: style.border_color = border
-	if style.border_width_left != width or style.border_width_top != width or style.border_width_right != width or style.border_width_bottom != width:
-		style.set_border_width_all(width)
+	var effective_width := width if border.a > 0.0 else 0
+	if style.border_width_left != effective_width or style.border_width_top != effective_width or style.border_width_right != effective_width or style.border_width_bottom != effective_width:
+		style.set_border_width_all(effective_width)
 	if style.corner_radius_top_left != radius or style.corner_radius_top_right != radius or style.corner_radius_bottom_left != radius or style.corner_radius_bottom_right != radius:
 		style.set_corner_radius_all(radius)
 	return style
 
 
 func _fit_text(font: Font, value: String, width: float, font_size: int) -> String:
-	if width <= 0: return ""
+	if width <= 0.0 or value.is_empty(): return ""
 	if font.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= width: return value
 	var suffix := "…"
 	var available := width - font.get_string_size(suffix, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	if available < 0: return ""
+	if available < 0.0: return ""
 	var low := 0
 	var high := value.length()
 	while low < high:
@@ -693,11 +858,64 @@ func _fit_text(font: Font, value: String, width: float, font_size: int) -> Strin
 
 
 func _tick_step() -> int:
-	var target := maxf(1.0, float(clip.total_frames) * 72.0 / maxf(1.0, size.x - CONTENT_LEFT - CONTENT_RIGHT))
-	var magnitude := pow(10.0, floor(log(target) / log(10.0)))
-	for multiplier in [1, 2, 5, 10]:
-		if multiplier * magnitude >= target: return maxi(1, roundi(multiplier * magnitude))
-	return 1
+	var px_per_frame := _pixels_per_frame()
+	for candidate in [5, 10, 20, 25, 50, 100, 200]:
+		if float(candidate) * px_per_frame >= 36.0:
+			return candidate
+	return 200
+
+
+func _draw_diagonal_hatch(rect: Rect2, step: float, color: Color) -> void:
+	if rect.size.x <= 1.0 or rect.size.y <= 1.0:
+		return
+	var x0 := rect.position.x
+	var y0 := rect.position.y
+	var w := rect.size.x
+	var h := rect.size.y
+	var x1 := x0 + w
+	var y1 := y0 + h
+	var s := step
+	while s < w + h:
+		var p1 := Vector2(x0 + s, y0) if s <= w else Vector2(x1, y0 + (s - w))
+		var p2 := Vector2(x0, y0 + s) if s <= h else Vector2(x0 + (s - h), y1)
+		draw_line(p1, p2, color, 1.0, true)
+		s += step
+
+
+func _draw_rounded_outline(rect: Rect2, radius: float, color: Color, width: float = 1.5) -> void:
+	var r := minf(radius, minf(rect.size.x * 0.5, rect.size.y * 0.5))
+	var inset := 0.5
+	var x0 := rect.position.x + inset
+	var y0 := rect.position.y + inset
+	var x1 := rect.end.x - inset
+	var y1 := rect.end.y - inset
+	if x1 <= x0 or y1 <= y0:
+		return
+	var pts := PackedVector2Array()
+	const SEGMENTS := 5
+	# Top-right, bottom-right, bottom-left, top-left arcs
+	var corners := [
+		[Vector2(x1 - r, y0 + r), -PI * 0.5, 0.0],
+		[Vector2(x1 - r, y1 - r), 0.0, PI * 0.5],
+		[Vector2(x0 + r, y1 - r), PI * 0.5, PI],
+		[Vector2(x0 + r, y0 + r), PI, PI * 1.5],
+	]
+	for corner in corners:
+		var c: Vector2 = corner[0]
+		var a_start: float = corner[1]
+		var a_end: float = corner[2]
+		for i in range(SEGMENTS + 1):
+			var a := lerpf(a_start, a_end, float(i) / float(SEGMENTS))
+			pts.append(c + Vector2(cos(a) * r, sin(a) * r))
+	if not pts.is_empty():
+		pts.append(pts[0])
+		draw_polyline(pts, color, width, true)
+
+
+func _draw_clip_icon(pos: Vector2, color: Color) -> void:
+	var box := Rect2(pos, Vector2(10.0, 8.0))
+	draw_rect(box, color, false, 1.2)
+	draw_rect(Rect2(pos + Vector2(3.5, 2.5), Vector2(3.0, 3.0)), color, true)
 
 
 func _draw() -> void:
@@ -706,137 +924,343 @@ func _draw() -> void:
 	var font := get_theme_font("font", "Label")
 	var mono := Palette.mono_font()
 	if clip == null:
-		draw_string(font, Vector2(20, 32), "选择一个关联动作的状态", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, MUTED)
+		draw_string(font, Vector2(20, 32), "选择一个关联动作的状态", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Palette.MUTED)
 		return
-	var rows_end: float = 35.0 + clip.track_count() * 38.0
+
+	var px_per_frame := _pixels_per_frame()
+	var end_x := _x(clip.total_frames)
+	var track_count: int = clip.track_count()
+	var rows_end: float = TRACKS_TOP + float(track_count) * ROW_HEIGHT
 	var active_row: int = selected_item.track if selected_item != null else selected_track
-	# Quiet alternating lanes and a distinct header column separate names from time.
-	for row in range(clip.track_count()):
-		var y := 35.0 + row * 38.0
+	var row_divider := Color(1.0, 1.0, 1.0, 0.045)
+
+	# --- 1. Row 0: Top Master Animation Track ("动画") ---
+	var master_lane_bg := Palette.ROW_ACTIVE if animation_bar_selected else Palette.ROW
+	draw_rect(Rect2(0.0, MASTER_ANIM_ROW_Y, size.x, ROW_HEIGHT), master_lane_bg)
+	if _hover_master_anim and not animation_bar_selected:
+		draw_rect(Rect2(0.0, MASTER_ANIM_ROW_Y, HEADER_WIDTH, ROW_HEIGHT), Palette.SURFACE_HOVER.darkened(0.18))
+	draw_line(Vector2(0.0, TRACKS_TOP), Vector2(size.x, TRACKS_TOP), row_divider, 1.0)
+	draw_circle(Vector2(15.0, MASTER_ANIM_ROW_Y + ROW_HEIGHT * 0.5), 3.0, Palette.ACCENT)
+	draw_string(font, Vector2(26.0, MASTER_ANIM_ROW_Y + 21.0), "动画", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.TEXT if animation_bar_selected else Palette.TEXT_SECONDARY)
+
+	# --- 2. Flat Ungrouped Data Track Rows ---
+	for row in range(track_count):
+		var y := _track_y(row)
 		var active: bool = row == active_row
 		var enabled := _track_enabled(row)
-		var disabled_lane := Palette.BG_DEEP.lightened(0.03) if row % 2 else Palette.BG_DEEP
-		var disabled_header := Palette.BG.lightened(0.02)
-		var lane_bg := Palette.ROW_ACTIVE if active else (Palette.ROW_ALT if row % 2 else Palette.ROW) if enabled else disabled_lane
-		var header_bg := Palette.HEADER_ACTIVE if active else Palette.HEADER_HOVER if row == _hover_track else (Palette.HEADER_ALT if row % 2 else Palette.HEADER) if enabled else disabled_header
-		draw_rect(Rect2(0, y, size.x, 38), lane_bg)
-		draw_rect(Rect2(0, y, HEADER_WIDTH, 38), header_bg)
-		draw_line(Vector2(0, y + 38), Vector2(size.x, y + 38), Palette.BORDER_SUBTLE)
-		var accent := BLUEPRINT_COLOR if _is_blueprint_track(row) else TAG_COLOR if _track_kind(row) == Track.Kind.TAG else STATE_COLOR if _track_kind(row) == Track.Kind.STATE else BEHAVIOR_COLOR
-		draw_rect(Rect2(0, y + 2, 3, 34), accent if enabled else Palette.MUTED)
-		var toggle_rect := _track_toggle_rect(row)
-		var toggle_hovered := row == _hover_toggle_track
-		var on_fill := accent.darkened(0.32)
-		var pill_fill := (on_fill.lightened(0.12) if toggle_hovered else on_fill) if enabled else (Palette.SURFACE_HOVER if toggle_hovered else Palette.INPUT_BG)
-		var pill_border := (accent.lightened(0.18) if toggle_hovered else Palette.NODE_EDGE) if enabled else (Palette.BORDER_STRONG if toggle_hovered else Palette.NODE_EDGE)
-		var toggle_key := "toggle_%d_%s_%s" % [_track_kind(row), "on" if enabled else "off", "hover" if toggle_hovered else "idle"]
-		draw_style_box(_box(toggle_key, pill_fill, pill_border, 7, 1), toggle_rect)
-		var thumb_x := toggle_rect.end.x - 7.0 if enabled else toggle_rect.position.x + 7.0
-		draw_circle(Vector2(thumb_x, toggle_rect.get_center().y), 4.5, Palette.TEXT if enabled else Palette.DISABLED)
-		var icon_color := accent if enabled else Color(accent.r, accent.g, accent.b, 0.32)
-		var track_icon_name := &"track_blueprint" if _is_blueprint_track(row) else (&"track_tag" if _track_kind(row) == Track.Kind.TAG else (&"track_state" if _track_kind(row) == Track.Kind.STATE else &"track_behavior"))
-		var track_icon := IconLibrary.texture(track_icon_name, 13)
-		if track_icon != null:
-			draw_texture(track_icon, Vector2(39, y + 12.5), icon_color)
-		var name_color := (TEXT if active else Palette.TEXT_SECONDARY) if enabled else Palette.DISABLED
-		draw_string(font, Vector2(58, y + 23), _fit_text(font, _track_name(row), HEADER_WIDTH - 68, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, name_color)
-	draw_line(Vector2(HEADER_WIDTH, 0), Vector2(HEADER_WIDTH, rows_end), Palette.BORDER_SUBTLE)
-	draw_rect(Rect2(0, 0, size.x, 34), Palette.SURFACE)
-	draw_line(Vector2(0, 34), Vector2(size.x, 34), Palette.BORDER_SUBTLE)
-	draw_string(font, Vector2(14, 21), "轨道", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.TEXT_SECONDARY)
-	draw_string(mono, Vector2(HEADER_WIDTH - 34, 21), str(clip.track_count()), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
-	var tick := _tick_step()
-	var minor := maxi(1, tick / 5)
-	if _x(minor) - _x(0) < 12: minor = tick
-	for tick_frame in range(0, clip.total_frames + 1, minor):
-		var x := _x(tick_frame)
-		var major := tick_frame % tick == 0
-		draw_line(Vector2(x, 34), Vector2(x, rows_end), Palette.GRID if major else Palette.GRID_MINOR)
-		draw_line(Vector2(x, 24 if major else 29), Vector2(x, 34), Palette.BORDER_STRONG if major else Palette.LINE)
-		if major: draw_string(mono, Vector2(x - 4, 20), str(tick_frame), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
-	if clip.total_frames % tick != 0:
-		var end_x := _x(clip.total_frames)
-		draw_line(Vector2(end_x, 24), Vector2(end_x, rows_end), Palette.BORDER_STRONG)
-		if end_x - _x((clip.total_frames / tick) * tick) >= 32: draw_string(mono, Vector2(end_x - 12, 20), str(clip.total_frames), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
+		var base_alt := (row % 2 == 0) # Continue clean alternation directly after Row 0 (ROW -> ROW_ALT -> ROW...)
+		var lane_bg := Palette.ROW_ACTIVE if active else (Palette.ROW_ALT if base_alt else Palette.ROW)
+		if not enabled and not active:
+			lane_bg = Palette.BG_DEEP.lightened(0.02 if base_alt else 0.0)
+		var header_bg := lane_bg
+		if row == _hover_track and not active:
+			header_bg = Palette.SURFACE_HOVER.darkened(0.18)
+		draw_rect(Rect2(0.0, y, size.x, ROW_HEIGHT), lane_bg)
+		if header_bg != lane_bg:
+			draw_rect(Rect2(0.0, y, HEADER_WIDTH, ROW_HEIGHT), header_bg)
+		draw_line(Vector2(0.0, y + ROW_HEIGHT), Vector2(size.x, y + ROW_HEIGHT), row_divider, 1.0)
+
+		var accent := _track_accent(row)
+		var dot_center := Vector2(15.0, y + ROW_HEIGHT * 0.5)
+		if row == _hover_toggle_track:
+			draw_circle(dot_center, 6.5, Color(accent.r, accent.g, accent.b, 0.18))
+		if enabled:
+			draw_circle(dot_center, 3.0, accent)
+		else:
+			draw_arc(dot_center, 3.0, 0.0, TAU, 16, Palette.DISABLED, 1.3, true)
+
+		var name_color := (Palette.TEXT if active else Palette.TEXT_SECONDARY) if enabled else Palette.DISABLED
+		var label_text := _track_name(row) if enabled else (_track_name(row) + " · 禁用")
+		draw_string(font, Vector2(26.0, y + 21.0), _fit_text(font, label_text, HEADER_WIDTH - 34.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, name_color)
+
+	# --- 3. Out-of-Range Zone (right of total_frames) ---
+	var out_left := maxf(CONTENT_LEFT, end_x)
+	if out_left < size.x:
+		var out_rect := Rect2(out_left, RULER_HEIGHT, size.x - out_left, maxf(0.0, size.y - RULER_HEIGHT))
+		draw_rect(out_rect, Palette.OUT_OF_RANGE_BG)
+		_draw_diagonal_hatch(out_rect, 12.0, Color(1.0, 1.0, 1.0, 0.032))
+
+	# --- 4. Subtle 5-Frame Vertical Guides & End-of-Clip Boundary ---
+	var major_step := _tick_step()
+	var minor_step := 1 if px_per_frame >= 6.0 else maxi(1, major_step / 5)
+	if float(minor_step) * px_per_frame < 5.0:
+		minor_step = major_step
+	var guide_color := Color(1.0, 1.0, 1.0, 0.035)
+	for tick_frame in range(0, clip.total_frames + 1, major_step):
+		var gx := _x(tick_frame)
+		draw_line(Vector2(gx, RULER_HEIGHT), Vector2(gx, size.y), guide_color, 1.0)
+	draw_line(Vector2(end_x, RULER_HEIGHT), Vector2(end_x, size.y), Palette.BORDER_STRONG, 1.0)
+
+	# Track header column right divider
+	draw_line(Vector2(HEADER_WIDTH, 0.0), Vector2(HEADER_WIDTH, size.y), Palette.BORDER_SUBTLE, 1.0)
+
+	# --- 5. Master Animation Capsule (Row 0, spanning 0..total_frames) ---
+	var anim_rect := _master_anim_rect()
+	var anim_fill := Palette.ANIM_CLIP_FILL
+	var anim_border := Color("313947")
+	if animation_bar_selected:
+		anim_fill = anim_fill.lightened(0.08)
+		anim_border = Color.TRANSPARENT
+	elif _hover_master_anim:
+		anim_fill = anim_fill.lightened(0.06)
+		anim_border = Palette.BORDER_STRONG
+	draw_style_box(_box("master_anim" + ("_sel" if animation_bar_selected else "_hov" if _hover_master_anim else ""), anim_fill, anim_border, BAR_RADIUS, 0 if animation_bar_selected else 1), anim_rect)
+	if animation_bar_selected:
+		_draw_rounded_outline(anim_rect, float(BAR_RADIUS), Palette.ACCENT, 1.5)
+	var anim_name := String(clip.animation_name) if not String(clip.animation_name).is_empty() else "未绑定动画"
+	var dur_text := "%.2fs" % clip.duration_seconds() if clip.frames_per_second > 0.0 else ""
+	var dur_w := mono.get_string_size(dur_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x if not dur_text.is_empty() else 0.0
+	var show_chevron := anim_rect.size.x >= 56.0
+	var chevron_space := 16.0 if show_chevron else 0.0
+	var show_dur := not dur_text.is_empty() and anim_rect.size.x >= dur_w + 112.0
+	var name_left := anim_rect.position.x + 10.0
+	if anim_rect.size.x >= 44.0:
+		_draw_clip_icon(Vector2(name_left, anim_rect.position.y + 7.0), Palette.ACCENT if animation_bar_selected else Palette.MUTED)
+		name_left += 16.0
+	var right_reserve := chevron_space + (dur_w + 18.0 if show_dur else 10.0)
+	var name_max_w := anim_rect.end.x - name_left - right_reserve
+	var anim_text_col := Palette.TEXT if (not String(clip.animation_name).is_empty() or animation_bar_selected) else Palette.MUTED
+	draw_string(font, Vector2(name_left, anim_rect.position.y + 15.0), _fit_text(font, anim_name, name_max_w, 11), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, anim_text_col)
+	if show_dur:
+		draw_string(mono, Vector2(anim_rect.end.x - chevron_space - dur_w - 8.0, anim_rect.position.y + 15.0), dur_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Palette.MUTED)
+	if show_chevron:
+		var chev_cx := anim_rect.end.x - 12.0
+		var chev_cy := anim_rect.get_center().y
+		var chev_col := Palette.TEXT if (animation_bar_selected or _hover_master_anim) else Palette.MUTED
+		draw_polyline(PackedVector2Array([
+			Vector2(chev_cx - 3.2, chev_cy - 1.5),
+			Vector2(chev_cx, chev_cy + 1.8),
+			Vector2(chev_cx + 3.2, chev_cy - 1.5),
+		]), chev_col, 1.3, true)
+
+	# --- 6. Translucent 1-Frame Vertical Playhead Highlight Band ---
+	var cursor_x := _x(playhead)
+	var band_w := maxf(px_per_frame, 8.0)
+	draw_rect(Rect2(cursor_x, RULER_HEIGHT, band_w, maxf(0.0, size.y - RULER_HEIGHT)), Color(1.0, 1.0, 1.0, 0.045))
+
+	# --- 7. Soft-Pill Interval Capsules ---
 	var blocked := _drag_blocked()
+	var row_intervals: Dictionary = {}
 	for item in clip.intervals:
 		if item == null: continue
 		var rect := _interval_rect(item)
 		var preview_row: int = _ghost.get("track", item.track) if item == _drag_item else item.track
-		var track_enabled := _track_enabled(preview_row if preview_row >= 0 else item.track)
+		var effective_row: int = preview_row if preview_row >= 0 else int(item.track)
+		if not row_intervals.has(effective_row):
+			row_intervals[effective_row] = []
+		row_intervals[effective_row].append(rect)
+
+		var track_enabled := _track_enabled(effective_row)
 		var blueprint: bool = item.behavior is BlueprintBehavior
 		var tag_interval := _track_kind(item.track) == Track.Kind.TAG
 		var state_interval := _track_kind(item.track) == Track.Kind.STATE
 		var invalid: bool = blocked and item == _drag_item
-		var accent := CONFLICT if invalid else BLUEPRINT_COLOR if blueprint else TAG_COLOR if tag_interval else STATE_COLOR if state_interval else BEHAVIOR_COLOR
 		var selected: bool = item == selected_item
 		var hovered: bool = item == _hover_item or item == _drag_item
-		var key := ("blueprint" if blueprint else "tag" if tag_interval else "state" if state_interval else "behavior") + ("_selected" if selected else "_hover" if hovered else "") + ("" if track_enabled else "_disabled")
+
 		var fill := Palette.BLUEPRINT_FILL if blueprint else Palette.TAG_FILL if tag_interval else Palette.STATE_FILL if state_interval else Palette.BEHAVIOR_FILL
+		var subtle_border := Color("433763") if blueprint else Color("383e4b") if tag_interval else Color("2a4d3d") if state_interval else Color("524026")
 		if selected:
-			fill = fill.lightened(0.08)
+			fill = fill.lightened(0.06)
 		elif hovered:
-			var amt := 0.08 if item == _drag_item else 0.08 * _hover_fade
+			var amt := 0.06 if item == _drag_item else 0.06 * _hover_fade
 			fill = fill.lightened(amt)
+			subtle_border = subtle_border.lightened(0.14)
 		if invalid:
-			key = "interval_conflict"
-			fill = Palette.DANGER.darkened(0.45)
+			fill = Palette.DANGER_SOFT
+			subtle_border = Palette.DANGER
 		elif not track_enabled:
-			fill = Color(fill.r, fill.g, fill.b, 0.30)
-		draw_style_box(_box("shadow", Color(0, 0, 0, 0.5), Color.TRANSPARENT, Palette.RADIUS_SM, 0), Rect2(rect.position + Vector2(0, 1), rect.size))
-		var border := Palette.DANGER if invalid else (Palette.ACCENT if selected else (Palette.BORDER_STRONG if hovered else Palette.CASING))
-		if not track_enabled and not invalid and not selected:
-			border = Color(border.r, border.g, border.b, 0.45)
-		var clip_style := _box(key, fill, border, Palette.RADIUS_SM, 2 if selected else 1)
+			fill = Color(fill.r, fill.g, fill.b, 0.34)
+			subtle_border = Color(subtle_border.r, subtle_border.g, subtle_border.b, 0.35)
+
+		var style_key := ("blueprint" if blueprint else "tag" if tag_interval else "state" if state_interval else "behavior") + ("_sel" if selected else "_hov" if hovered else "") + ("" if track_enabled else "_dis") + ("_err" if invalid else "")
+		var box_border := Color.TRANSPARENT if (selected or invalid) else subtle_border
+		var clip_style := _box(style_key, fill, box_border, BAR_RADIUS, 0 if (selected or invalid) else 1)
 		if hovered and not selected and not invalid:
 			clip_style.bg_color = fill
 		draw_style_box(clip_style, rect)
-		if rect.size.x > 8.0:
-			draw_line(rect.position + Vector2(3, 1.5), Vector2(rect.end.x - 3, rect.position.y + 1.5), Palette.INNER_HIGHLIGHT, 1.0)
-		var text_width := maxf(0, rect.size.x - 20)
+
+		if invalid:
+			_draw_rounded_outline(rect, float(BAR_RADIUS), Palette.DANGER, 1.5)
+		elif selected:
+			_draw_rounded_outline(rect, float(BAR_RADIUS), Palette.ACCENT, 1.5)
+
+		# Leading icon / dot + clean label inside capsule
+		var label_str := _interval_name(item)
 		var label_color := Palette.TEXT if (track_enabled or invalid) else Palette.DISABLED
-		draw_string(font, rect.position + Vector2(9, 18), _fit_text(font, _interval_name(item), text_width, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, label_color)
-		if selected or hovered:
+		if state_interval and track_enabled and not invalid:
+			label_color = Color("d8efe3") if selected else Color("bfd9cb")
+		var side_pad := 11.0 if selected else 9.0
+		var inner_left := rect.position.x + side_pad
+		var inner_w := maxf(0.0, rect.size.x - side_pad * 2.0)
+		var text_y := rect.position.y + 15.0
+
+		if inner_w >= 8.0:
+			if state_interval:
+				var fitted := _fit_text(font, label_str, inner_w, 11)
+				var tw := font.get_string_size(fitted, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+				draw_string(font, Vector2(rect.position.x + (rect.size.x - tw) * 0.5, text_y), fitted, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, label_color)
+			elif tag_interval:
+				var dot_space := 0.0
+				if inner_w >= 20.0:
+					var dot_col := Palette.TRACK_TAG if track_enabled else Palette.DISABLED
+					draw_circle(Vector2(inner_left + 3.0, rect.get_center().y), 2.5, dot_col)
+					dot_space = 11.0
+				var fitted := _fit_text(font, label_str, inner_w - dot_space, 11)
+				draw_string(font, Vector2(inner_left + dot_space, text_y), fitted, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, label_color)
+			elif blueprint:
+				var icon_space := 0.0
+				if inner_w >= 24.0:
+					var bp_icon := IconLibrary.texture(&"track_blueprint", 11)
+					if bp_icon != null:
+						var ic_col := Palette.TRACK_BLUEPRINT if track_enabled else Palette.DISABLED
+						draw_texture(bp_icon, Vector2(inner_left, rect.position.y + 5.5), ic_col)
+						icon_space = 15.0
+				var fitted := _fit_text(font, label_str, inner_w - icon_space, 11)
+				draw_string(font, Vector2(inner_left + icon_space, text_y), fitted, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, label_color)
+			else:
+				var icon_space := 0.0
+				var beh_icon := IconLibrary.texture(&"track_behavior", 11) if inner_w >= 26.0 else null
+				if beh_icon != null:
+					icon_space = 14.0
+				var fitted := _fit_text(font, label_str, inner_w - icon_space, 11)
+				var tw := font.get_string_size(fitted, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+				var group_w := icon_space + tw
+				var start_x := rect.position.x + (rect.size.x - group_w) * 0.5 if group_w + 4.0 <= inner_w else inner_left
+				if beh_icon != null:
+					var ic_col := Palette.TRACK_BEHAVIOR if track_enabled else Palette.DISABLED
+					draw_texture(beh_icon, Vector2(start_x, rect.position.y + 5.5), ic_col)
+				draw_string(font, Vector2(start_x + icon_space, text_y), fitted, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, label_color)
+
+		# Compact light trim handles strictly on selected interval (plus subtle edge cue on direct edge hover)
+		if selected:
 			for side in ["start_frame", "end_frame"]:
-				var handle_x := (rect.position.x + 3.0) if side == "start_frame" else (rect.end.x - 3.0)
-				var dragging: bool = (item == _drag_item and _drag_kind == side) or (item == _hover_item and _hover_kind == side)
-				var handle_color := Color.WHITE if dragging else (Palette.ACCENT if selected else Palette.WIRE_HOVER)
-				draw_line(Vector2(handle_x, rect.position.y + 5), Vector2(handle_x, rect.end.y - 5), handle_color, 3.0, true)
+				var handle_x := (rect.position.x + 5.0) if side == "start_frame" else (rect.end.x - 5.0)
+				if rect.size.x < 18.0:
+					handle_x = (rect.position.x + 2.5) if side == "start_frame" else (rect.end.x - 2.5)
+				var active_handle: bool = (item == _drag_item and _drag_kind == side) or (item == _hover_item and _hover_kind == side)
+				var handle_color := Color.WHITE if active_handle else Color(0.90, 0.93, 0.98, 0.80)
+				draw_line(Vector2(handle_x, rect.position.y + 6.0), Vector2(handle_x, rect.end.y - 6.0), handle_color, 2.0, true)
+		elif hovered and _hover_kind in ["start_frame", "end_frame"]:
+			var handle_x := (rect.position.x + 4.0) if _hover_kind == "start_frame" else (rect.end.x - 4.0)
+			draw_line(Vector2(handle_x, rect.position.y + 6.0), Vector2(handle_x, rect.end.y - 6.0), Color(0.90, 0.93, 0.98, 0.55), 2.0, true)
+
+	# --- 8. Frame Events: Amber Diamond Markers + Clean Borderless Labels ---
+	var events_by_row: Dictionary = {}
 	for item in clip.events:
 		if item == null: continue
-		var point := _event_point(item)
-		var event_enabled := _track_enabled(item.track)
-		var diamond := PackedVector2Array([point + Vector2(0, -6.5), point + Vector2(6, 0), point + Vector2(0, 6.5), point + Vector2(-6, 0)])
-		var stem_color := Palette.LINE if event_enabled else Color(Palette.LINE.r, Palette.LINE.g, Palette.LINE.b, 0.35)
-		var fill_color := (BEHAVIOR_COLOR.lightened(0.15) if item == selected_item else BEHAVIOR_COLOR) if event_enabled else Color(BEHAVIOR_COLOR.r, BEHAVIOR_COLOR.g, BEHAVIOR_COLOR.b, 0.35)
-		draw_line(point + Vector2(0, -12), point + Vector2(0, 12), stem_color, 1.0)
-		draw_colored_polygon(diamond, fill_color)
-		var outline := diamond.duplicate()
-		outline.append(diamond[0])
-		if item == selected_item:
-			draw_polyline(outline, Palette.ACCENT if event_enabled else Color(Palette.MUTED.r, Palette.MUTED.g, Palette.MUTED.b, 0.65), 2.0, true)
-		else:
-			draw_polyline(outline, Palette.CASING, 1.0, true)
-	# Crisp Accent playhead line + top frame-number pill.
-	var cursor_x := _x(playhead)
-	draw_line(Vector2(cursor_x, 28), Vector2(cursor_x, rows_end), Palette.ACCENT, 2.0, true)
+		if not events_by_row.has(item.track):
+			events_by_row[item.track] = []
+		events_by_row[item.track].append(item)
+
+	for row_key in events_by_row:
+		var row_events: Array = events_by_row[row_key]
+		row_events.sort_custom(func(a: Resource, b: Resource) -> bool:
+			return _event_point(a).x < _event_point(b).x)
+		var iv_rects: Array = row_intervals.get(row_key, [])
+		for idx in range(row_events.size()):
+			var item: Resource = row_events[idx]
+			var point := _event_point(item)
+			var event_enabled := _track_enabled(item.track)
+			var is_selected: bool = item == selected_item
+			var is_hovered: bool = item == _hover_item or item == _drag_item
+			var r_d := 5.5 if not is_selected else 6.0
+			var diamond := PackedVector2Array([
+				point + Vector2(0.0, -r_d),
+				point + Vector2(r_d, 0.0),
+				point + Vector2(0.0, r_d),
+				point + Vector2(-r_d, 0.0),
+			])
+			var fill_color := Palette.AMBER if event_enabled else Color(Palette.AMBER.r, Palette.AMBER.g, Palette.AMBER.b, 0.35)
+			if event_enabled and (is_selected or is_hovered):
+				fill_color = fill_color.lightened(0.14)
+			draw_colored_polygon(diamond, fill_color)
+			var outline := diamond.duplicate()
+			outline.append(diamond[0])
+			if is_selected:
+				draw_polyline(outline, Palette.ACCENT if event_enabled else Palette.MUTED, 1.6, true)
+			else:
+				draw_polyline(outline, Palette.CASING, 1.0, true)
+
+			# Clean borderless label to the right of diamond
+			var label_x := point.x + 10.0
+			var max_x := minf(end_x - 4.0, size.x - 8.0)
+			if idx + 1 < row_events.size():
+				max_x = minf(max_x, _event_point(row_events[idx + 1]).x - 10.0)
+			var collides_interval := false
+			for iv_rect in iv_rects:
+				if label_x >= iv_rect.position.x - 4.0 and label_x < iv_rect.end.x + 2.0:
+					collides_interval = true
+					break
+				elif iv_rect.position.x > label_x:
+					max_x = minf(max_x, iv_rect.position.x - 6.0)
+			if not collides_interval:
+				var avail_w := max_x - label_x
+				if avail_w >= 18.0:
+					var ev_text := _fit_text(font, _event_label(item), avail_w, 11)
+					var text_col := (Color.WHITE if is_selected else Palette.TEXT) if event_enabled else Palette.DISABLED
+					draw_string(font, Vector2(label_x, point.y + 4.0), ev_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, text_col)
+
+	# --- 9. Precision Frame Ruler (top strip) ---
+	draw_rect(Rect2(0.0, 0.0, size.x, RULER_HEIGHT), Palette.BG)
+	draw_line(Vector2(0.0, RULER_HEIGHT), Vector2(size.x, RULER_HEIGHT), Palette.BORDER_SUBTLE, 1.0)
+	draw_line(Vector2(HEADER_WIDTH, 0.0), Vector2(HEADER_WIDTH, RULER_HEIGHT), Palette.BORDER_SUBTLE, 1.0)
+	draw_string(font, Vector2(14.0, 19.0), "轨道", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.TEXT_SECONDARY)
+
+	var max_visible_frame: int = int(clip.total_frames)
+	if px_per_frame > 0.001 and size.x > end_x:
+		max_visible_frame = maxi(int(clip.total_frames), floori((size.x - CONTENT_LEFT - 6.0) / px_per_frame))
+
+	var tick_in_range_minor := Color("2e323b")
+	var tick_in_range_major := Color("525866")
+	var tick_out_minor := Color("202229")
+	var tick_out_major := Color("363a45")
+	var num_out_color := Color("4b505d")
+
+	for tick_frame in range(0, max_visible_frame + 1, minor_step):
+		var tx := _x(tick_frame)
+		if tx > size.x - 4.0:
+			break
+		var in_range: bool = tick_frame <= int(clip.total_frames)
+		var is_major := tick_frame % major_step == 0
+		var tick_top := RULER_HEIGHT - (9.0 if is_major else 4.5)
+		var tick_col := (tick_in_range_major if is_major else tick_in_range_minor) if in_range else (tick_out_major if is_major else tick_out_minor)
+		draw_line(Vector2(tx, tick_top), Vector2(tx, RULER_HEIGHT), tick_col, 1.0)
+		if is_major:
+			var label := str(tick_frame)
+			var lw := mono.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+			# Avoid colliding with the end-of-clip boundary label
+			if not (tick_frame != clip.total_frames and absf(tx - end_x) < 20.0):
+				var lx := tx if tick_frame == 0 else tx - lw * 0.5
+				draw_string(mono, Vector2(lx, 13.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Palette.MUTED if in_range else num_out_color)
+
+	# End-of-clip boundary tick & label on ruler
+	draw_line(Vector2(end_x, RULER_HEIGHT - 10.0), Vector2(end_x, RULER_HEIGHT), Palette.TEXT_SECONDARY, 1.0)
+	var end_label := str(clip.total_frames)
+	var end_lw := mono.get_string_size(end_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+	draw_string(mono, Vector2(end_x - end_lw * 0.5, 13.0), end_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Palette.TEXT_SECONDARY)
+
+	# --- 10. Crisp White Thin Needle Playhead + Flat Frame Badge ---
+	var needle_color := Color("f2f4f8")
+	draw_line(Vector2(cursor_x, RULER_HEIGHT - 2.0), Vector2(cursor_x, size.y), needle_color, 1.5, true)
 	var frame_text := ("%.1f" % playhead).trim_suffix(".0")
-	var tag_width := mono.get_string_size(frame_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 14
-	var tag := Rect2(clampf(cursor_x - tag_width * 0.5, CONTENT_LEFT - 2, size.x - tag_width - 3), 3, tag_width, 21)
-	draw_style_box(_box("playhead", Palette.ACCENT, Color.TRANSPARENT, Palette.RADIUS_SM, 0), tag)
-	draw_string(mono, tag.position + Vector2(7, 15), frame_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.WHITE)
-	draw_rect(Rect2(0, rows_end + 1, size.x, maxf(0, size.y - rows_end - 1)), Palette.BG_DEEP)
-	if clip.track_count() == 0:
-		draw_string(font, Vector2(CONTENT_LEFT + 12, 57), "暂无轨道。使用“新增”菜单或右键轨道标题区开始配置。", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, MUTED)
-	elif selected_item != null and selected_item.get("start_frame") != null:
-		var start: int = _ghost.get("start_frame", selected_item.start_frame) if selected_item == _drag_item else selected_item.start_frame
-		var end: int = _ghost.get("end_frame", selected_item.end_frame) if selected_item == _drag_item else selected_item.end_frame
-		draw_string(mono, Vector2(14, size.y - 9), "%s  —  %s 帧    ·    %s 帧" % [start, end, end - start], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
+	var badge_text_w := mono.get_string_size(frame_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+	var badge_w := maxf(24.0, badge_text_w + 10.0)
+	var badge_h := 16.0
+	var badge := Rect2(clampf(cursor_x - badge_w * 0.5, HEADER_WIDTH + 2.0, maxf(HEADER_WIDTH + 2.0, size.x - badge_w - 3.0)), RULER_HEIGHT - badge_h - 1.0, badge_w, badge_h)
+	draw_style_box(_box("playhead_badge", needle_color, Color.TRANSPARENT, 6, 0), badge)
+	draw_string(mono, Vector2(badge.position.x + (badge.size.x - badge_text_w) * 0.5, badge.position.y + 11.5), frame_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Palette.BG_DEEP)
+
+	# --- 11. Empty Track Placeholder ---
+	if track_count == 0:
+		draw_string(font, Vector2(CONTENT_LEFT + 12.0, TRACKS_TOP + 22.0), "暂无轨道。点击上方「+ 新增」或右键轨道区开始配置。", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.MUTED)
+
+	# --- 12. Track Reorder Drop Indicator ---
 	if _drop_track >= 0 and _drop_track != _drag_track:
 		var boundary := _drop_track + (1 if _drop_track > _drag_track else 0)
-		var y := 35.0 + boundary * 38.0
-		draw_line(Vector2(4, y), Vector2(size.x - 4, y), Palette.ACCENT_GLOW, 2.0)
-		draw_colored_polygon(PackedVector2Array([Vector2(4, y - 4), Vector2(10, y), Vector2(4, y + 4)]), Palette.ACCENT_GLOW)
+		var drop_y := _track_y(boundary)
+		draw_line(Vector2(4.0, drop_y), Vector2(size.x - 4.0, drop_y), Palette.ACCENT, 2.0)
+		draw_colored_polygon(PackedVector2Array([Vector2(4.0, drop_y - 4.0), Vector2(10.0, drop_y), Vector2(4.0, drop_y + 4.0)]), Palette.ACCENT)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -859,6 +1283,15 @@ func _gui_input(event: InputEvent) -> void:
 			paste_requested.emit(active_track(), roundi(playhead))
 			accept_event()
 		return
+	if event is InputEventMouseButton and event.pressed and event.ctrl_pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			set_zoom(zoom * 1.15, true)
+			accept_event()
+			return
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			set_zoom(zoom / 1.15, true)
+			accept_event()
+			return
 	if event is InputEventMouseButton and event.pressed:
 		_hide_hover_hint()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
@@ -893,6 +1326,13 @@ func _gui_input(event: InputEvent) -> void:
 				_drag_item = hit.item
 				_drag_kind = hit.get("kind", "frame")
 				select_item(hit.item)
+				_update_hover(event.position)
+			elif _master_anim_hit(event.position):
+				var was_anim_selected := animation_bar_selected
+				var clicked_capsule := _master_anim_rect().has_point(event.position)
+				select_animation_bar(true)
+				if was_anim_selected and clicked_capsule:
+					animation_bar_open_requested.emit()
 				_update_hover(event.position)
 			else:
 				var row := _track_at(event.position)
@@ -945,6 +1385,12 @@ func _show_menu(point: Vector2) -> void:
 	_menu_actions.clear()
 	var hits := _hits_at(point)
 	var row := _track_at(point)
+	if _master_anim_hit(point):
+		select_animation_bar(true)
+		_add_menu_action("切换绑定动画", {"kind": MenuAction.SELECT_ANIM_BAR}, "在右侧检查器打开并切换主动画绑定。")
+		_menu.position = Vector2i(get_screen_transform() * point)
+		_menu.popup()
+		return
 	if row >= 0 and point.x >= HEADER_WIDTH:
 		var tag_row := _track_kind(row) == Track.Kind.TAG
 		var label := "新建蓝图区间" if _is_blueprint_track(row) else "新建Tag区间" if tag_row else "新建状态区间" if _track_kind(row) == Track.Kind.STATE else "新建行为区间"
@@ -959,7 +1405,7 @@ func _show_menu(point: Vector2) -> void:
 	if not hits.is_empty():
 		select_item(hits[0].item)
 		for hit in hits:
-			var label := "区间：%s [%s]" % [_interval_name(hit.item), hit.item.id] if hit.interval else "帧事件：" + String(hit.item.id)
+			var label := "区间：%s [%s]" % [_interval_name(hit.item), hit.item.id] if hit.interval else "帧事件：" + _event_label(hit.item)
 			if not hit.interval: _add_menu_action("编辑" + label, {"kind": MenuAction.EDIT_EVENT, "item": hit.item})
 			_add_menu_action("删除" + label, {"kind": MenuAction.DELETE, "item": hit.item})
 	elif row >= 0:
@@ -996,6 +1442,10 @@ func _on_menu_action(index: int) -> void:
 			return
 		MenuAction.TOGGLE_TRACK:
 			track_toggle_requested.emit(row, not _track_enabled(row))
+			return
+		MenuAction.SELECT_ANIM_BAR:
+			select_animation_bar(true)
+			animation_bar_open_requested.emit()
 			return
 	if action.has("item"):
 		if not _contains_item(action.item): return

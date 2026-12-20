@@ -66,15 +66,20 @@ const ACTION_LABELS := {
 	"notify": "业务通知",
 	"play_animation": "播放动画",
 }
-const ACTION_PORT_HINTS := {
-	"play_animation": {
-		"animation_name": "必填，角色 AnimationPlayer 中的动画名",
-		"looping": "可选，不连线默认 false（不循环）",
-		"speed": "可选，不连线默认 1.0 倍速",
-		"blend_seconds": "可选，留空不连线（或 < 0）默认走集中式动画融合表",
-		"blend_curve": "可选，留空不连线（或 < 0）默认走集中式动画融合表（0线性/1平滑/2缓入/3缓出）",
-	},
+const ACTION_PORT_HINTS := {}
+const CATEGORY_LABELS := {
+	"event": "事件节点",
+	"control": "控制节点",
+	"data": "数据节点",
+	"business": "业务节点",
 }
+const COMPARE_OP_OPTIONS := [
+	{"type": "less", "label": "小于 (<)"},
+	{"type": "equal", "label": "相等 (==)"},
+]
+const _LINK_ICON_SVG := '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6.5 9.5 9.5 6.5M5 7 3.2 8.8a2.3 2.3 0 0 0 3.3 3.3L8.3 10.3M11 9l1.8-1.8a2.3 2.3 0 0 0-3.3-3.3L7.7 5.7" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/></svg>'
+static var _link_icon_tex: Texture2D
+static var _pin_dot_tex: Texture2D
 const UNRESOLVED_TYPE_TEXT := "类型未解析"
 ## GraphEdit only starts a drag and only emits disconnection_request when the
 ## source output slot type is non-negative. Unresolved outputs normally use -1,
@@ -202,13 +207,23 @@ var _canvas_stack: Control
 var _node_form_parking: Control
 var _node_form: VBoxContainer
 var _node_id_label: Label
+var _config_section_wrap: VBoxContainer
+var _config_card_rows: VBoxContainer
+var _action_preset_row: HBoxContainer
+var _action_preset_sep: HSeparator
 var _key_section: VBoxContainer
+var _key_sep: HSeparator
 var _key_label: Label
 var _key_hint: Label
 var _type_section: VBoxContainer
+var _type_sep: HSeparator
 var _type_label: Label
 var _type_hint: Label
+var _compare_op_section: VBoxContainer
+var _compare_op_sep: HSeparator
+var _compare_op_select: OptionButton
 var _value_section: VBoxContainer
+var _value_sep: HSeparator
 var _value_label: Label
 var _branch_hint: Label
 var _input_listener_section: VBoxContainer
@@ -226,7 +241,11 @@ var _tag_phase_select: OptionButton
 var _custom_event_listener_section: VBoxContainer
 var _custom_event_key: LineEdit
 var _custom_event_timing_select: OptionButton
+var _inputs_section_wrap: VBoxContainer
+var _inputs_list: VBoxContainer
 var _form_status: Label
+var _form_valid_dot: Label
+var _form_valid_label: Label
 var _apply_button: Button
 var _delete_node_button: Button
 var _name: LineEdit
@@ -236,7 +255,9 @@ var _action_preset: OptionButton
 var _key: LineEdit
 var _value: LineEdit
 var _type: OptionButton
+var _status_dot: Label
 var _status: Label
+var _status_hint: Label
 var _ports: Dictionary = {}
 var _back_button: Button
 var _node_menu: PopupMenu
@@ -289,11 +310,20 @@ func _ready() -> void:
 	toolbar.add_child(_heading)
 
 	_name = LineEdit.new()
-	_name.custom_minimum_size = Vector2(180, 28)
+	_name.custom_minimum_size = Vector2(160, 26)
 	_name.placeholder_text = "蓝图名称"
 	_name.text_submitted.connect(_rename)
 	_name.focus_exited.connect(func() -> void: _rename(_name.text))
 	toolbar.add_child(_name)
+
+	var validate_btn := Button.new()
+	validate_btn.name = "ValidateBlueprintButton"
+	validate_btn.text = "校验"
+	validate_btn.theme_type_variation = &"ToolbarButton"
+	validate_btn.focus_mode = Control.FOCUS_NONE
+	validate_btn.tooltip_text = "校验当前蓝图 (Ctrl+Shift+K)"
+	validate_btn.pressed.connect(validate_graph)
+	toolbar.add_child(validate_btn)
 	_palette = OptionButton.new()
 	for label in NAMES: _palette.add_item(label)
 	add_child(_palette)
@@ -310,7 +340,9 @@ func _ready() -> void:
 	canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	canvas.right_disconnects = true
-	canvas.connection_lines_thickness = 3.0
+	canvas.connection_lines_thickness = 2.6
+	canvas.connection_lines_curvature = 0.45
+	canvas.connection_lines_antialiased = true
 	# GraphEdit gates connection_request by slot type. Advertise the same
 	# conversion pairs the compiler accepts so a mouse drag actually reaches the
 	# editor callback for conversions such as float -> int.
@@ -389,12 +421,85 @@ func _ready() -> void:
 
 	# Bottom status footer
 	var status_strip := PanelContainer.new()
-	status_strip.add_theme_stylebox_override("panel", WorkspaceTheme.flat_surface(WorkspaceTheme.BG_DEEP, Vector2(10, 4)))
+	var status_style := WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, Vector2(12, 4))
+	status_style.border_width_top = 1
+	status_style.border_width_bottom = 0
+	status_strip.add_theme_stylebox_override("panel", status_style)
 	add_child(status_strip)
+
+	var status_row := HBoxContainer.new()
+	status_row.add_theme_constant_override("separation", 6)
+	status_strip.add_child(status_row)
+
+	_status_dot = Label.new()
+	_status_dot.text = "●"
+	_status_dot.add_theme_font_size_override("font_size", 10)
+	_status_dot.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS)
+	_status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	status_row.add_child(_status_dot)
+
 	_status = Label.new()
 	_status.theme_type_variation = &"TimelineMutedLabel"
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status_strip.add_child(_status)
+	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status.clip_text = true
+	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	status_row.add_child(_status)
+
+	_status_hint = Label.new()
+	_status_hint.theme_type_variation = &"TimelineMutedLabel"
+	_status_hint.add_theme_color_override("font_color", WorkspaceTheme.DISABLED)
+	_status_hint.text = "Ctrl+S 保存 · 右键空白处新建节点"
+	status_row.add_child(_status_hint)
+
+static func _get_link_icon() -> Texture2D:
+	if _link_icon_tex == null:
+		var img := Image.new()
+		if img.load_svg_from_string(_LINK_ICON_SVG, 1.5) == OK:
+			var tex := ImageTexture.create_from_image(img)
+			tex.set_size_override(Vector2i(12, 12))
+			_link_icon_tex = tex
+	return _link_icon_tex
+
+static func _get_pin_dot_texture() -> Texture2D:
+	if _pin_dot_tex == null:
+		var img := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+		img.fill(Color(0, 0, 0, 0))
+		var center := Vector2(3.5, 3.5)
+		for y in 8:
+			for x in 8:
+				var d := Vector2(x, y).distance_to(center)
+				if d <= 3.5:
+					img.set_pixel(x, y, Color(1.0, 1.0, 1.0, clampf((3.8 - d) * 1.4, 0.0, 1.0)))
+		_pin_dot_tex = ImageTexture.create_from_image(img)
+	return _pin_dot_tex
+
+func _make_drawer_hairline() -> HSeparator:
+	var sep := HSeparator.new()
+	sep.add_theme_constant_override("separation", 1)
+	var line := StyleBoxLine.new()
+	line.color = WorkspaceTheme.BORDER_SUBTLE
+	line.thickness = 1
+	sep.add_theme_stylebox_override("separator", line)
+	return sep
+
+func _wrap_drawer_row(content: Control) -> MarginContainer:
+	var m := MarginContainer.new()
+	m.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	m.add_theme_constant_override("margin_left", 10)
+	m.add_theme_constant_override("margin_right", 10)
+	m.add_theme_constant_override("margin_top", 7)
+	m.add_theme_constant_override("margin_bottom", 7)
+	m.add_child(content)
+	return m
+
+func _make_row_label(text: String) -> Label:
+	var lbl := Label.new()
+	lbl.text = text
+	lbl.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_BODY)
+	lbl.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lbl.custom_minimum_size.x = 76
+	return lbl
 
 func _build_node_config_form() -> void:
 	_node_form_parking = Control.new()
@@ -404,33 +509,50 @@ func _build_node_config_form() -> void:
 
 	_node_form = VBoxContainer.new()
 	_node_form.name = "BlueprintNodeConfigForm"
-	_node_form.add_theme_constant_override("separation", 10)
+	_node_form.add_theme_constant_override("separation", 12)
 	_node_form.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_node_form_parking.add_child(_node_form)
 
+	# Keep _node_id_label hidden (do not render redundant ID telemetry bloat in drawer)
 	_node_id_label = Label.new()
 	_node_id_label.name = "NodeIdLabel"
-	_node_id_label.theme_type_variation = &"TimelineMutedLabel"
-	_node_id_label.add_theme_font_override("font", WorkspaceTheme.mono_font())
-	_node_id_label.add_theme_font_size_override("font_size", 11)
-	_node_id_label.clip_text = true
-	_node_id_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_node_id_label.hide()
 	_node_form.add_child(_node_id_label)
 
-	_key_section = VBoxContainer.new()
-	_key_section.name = "NodeKeySection"
-	_key_section.add_theme_constant_override("separation", 4)
-	_node_form.add_child(_key_section)
+	# --- Section 1: 节点配置 (Single recessed hairline-divided container) ---
+	_config_section_wrap = VBoxContainer.new()
+	_config_section_wrap.name = "NodeConfigSectionWrap"
+	_config_section_wrap.add_theme_constant_override("separation", 6)
+	_config_section_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_node_form.add_child(_config_section_wrap)
 
-	_key_label = Label.new()
-	_key_label.theme_type_variation = &"SectionTitle"
-	_key_label.add_theme_font_size_override("font_size", 12)
-	_key_section.add_child(_key_label)
+	var cfg_heading := Label.new()
+	cfg_heading.text = "节点配置"
+	cfg_heading.theme_type_variation = &"TimelineMutedLabel"
+	cfg_heading.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+	_config_section_wrap.add_child(cfg_heading)
 
+	var cfg_card := PanelContainer.new()
+	cfg_card.name = "NodeConfigRecessedCard"
+	cfg_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cfg_card.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_MD, Vector2.ZERO))
+	_config_section_wrap.add_child(cfg_card)
+
+	_config_card_rows = VBoxContainer.new()
+	_config_card_rows.add_theme_constant_override("separation", 0)
+	_config_card_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cfg_card.add_child(_config_card_rows)
+
+	# Action preset row (only for call nodes)
+	_action_preset_row = HBoxContainer.new()
+	_action_preset_row.add_theme_constant_override("separation", 8)
+	_action_preset_row.add_child(_make_row_label("内置能力"))
 	_action_preset = OptionButton.new()
 	_action_preset.name = "ActionPresetSelect"
 	_action_preset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_action_preset.tooltip_text = "快速选择内置业务能力，或在下方手动输入自定义能力 ID"
+	_action_preset.fit_to_longest_item = false
+	_action_preset.clip_text = true
+	_action_preset.tooltip_text = "快速选择内置业务能力，或在下方输入自定义能力 ID"
 	_action_preset.add_item("自定义 / 手动输入")
 	_action_preset.set_item_metadata(0, "")
 	var builtin_specs := Registry.builtin_action_specs()
@@ -441,104 +563,136 @@ func _build_node_config_form() -> void:
 		_action_preset.add_item(label_text)
 		_action_preset.set_item_metadata(item_index, action_key)
 	_action_preset.item_selected.connect(_on_action_preset_selected)
-	_action_preset.hide()
-	_key_section.add_child(_action_preset)
+	_action_preset_row.add_child(_action_preset)
+	var preset_wrap := _wrap_drawer_row(_action_preset_row)
+	preset_wrap.name = "ActionPresetRowWrap"
+	preset_wrap.hide()
+	_config_card_rows.add_child(preset_wrap)
+	_action_preset_sep = _make_drawer_hairline()
+	_action_preset_sep.hide()
+	_config_card_rows.add_child(_action_preset_sep)
 
+	# Key row (field / event / action / variable / argument)
+	_key_section = VBoxContainer.new()
+	_key_section.name = "NodeKeySection"
+	_key_section.add_theme_constant_override("separation", 0)
+	var key_row := HBoxContainer.new()
+	key_row.add_theme_constant_override("separation", 8)
+	_key_label = _make_row_label("黑板字段名")
+	key_row.add_child(_key_label)
 	_key = LineEdit.new()
 	_key.name = "NodeKeyInput"
 	_key.placeholder_text = "字段名 / 事件名 / 能力标识"
 	_key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_key.text_submitted.connect(func(_t: String) -> void: _apply_config())
-	_key_section.add_child(_key)
-
+	_key.focus_exited.connect(_apply_config)
+	key_row.add_child(_key)
+	_key_section.add_child(_wrap_drawer_row(key_row))
 	_key_hint = Label.new()
-	_key_hint.theme_type_variation = &"TimelineMutedLabel"
-	_key_hint.add_theme_font_size_override("font_size", 11)
-	_key_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_key_hint.hide()
 	_key_section.add_child(_key_hint)
+	_config_card_rows.add_child(_key_section)
+	_key_sep = _make_drawer_hairline()
+	_config_card_rows.add_child(_key_sep)
 
+	# Type row (constant / argument / add / less / equal)
 	_type_section = VBoxContainer.new()
 	_type_section.name = "NodeTypeSection"
-	_type_section.add_theme_constant_override("separation", 4)
-	_node_form.add_child(_type_section)
-
-	_type_label = Label.new()
-	_type_label.theme_type_variation = &"SectionTitle"
-	_type_label.add_theme_font_size_override("font_size", 12)
-	_type_section.add_child(_type_label)
-
+	_type_section.add_theme_constant_override("separation", 0)
+	var type_row := HBoxContainer.new()
+	type_row.add_theme_constant_override("separation", 8)
+	_type_label = _make_row_label("比较类型")
+	type_row.add_child(_type_label)
 	_type = OptionButton.new()
 	_type.name = "NodeTypeSelect"
 	_type.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for label in Values.LABELS: _type.add_item(label)
 	_type.item_selected.connect(_on_type_selected)
-	_type_section.add_child(_type)
-
+	type_row.add_child(_type)
+	_type_section.add_child(_wrap_drawer_row(type_row))
 	_type_hint = Label.new()
-	_type_hint.theme_type_variation = &"TimelineMutedLabel"
-	_type_hint.add_theme_font_size_override("font_size", 11)
-	_type_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_type_hint.hide()
 	_type_section.add_child(_type_hint)
+	_config_card_rows.add_child(_type_section)
+	_type_sep = _make_drawer_hairline()
+	_config_card_rows.add_child(_type_sep)
 
+	# Compare operator row (only for less / equal)
+	_compare_op_section = VBoxContainer.new()
+	_compare_op_section.name = "NodeCompareOpSection"
+	_compare_op_section.add_theme_constant_override("separation", 0)
+	_compare_op_section.hide()
+	var cmp_row := HBoxContainer.new()
+	cmp_row.add_theme_constant_override("separation", 8)
+	cmp_row.add_child(_make_row_label("比较方式"))
+	_compare_op_select = OptionButton.new()
+	_compare_op_select.name = "NodeCompareOpSelect"
+	_compare_op_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for entry in COMPARE_OP_OPTIONS:
+		var idx := _compare_op_select.item_count
+		_compare_op_select.add_item(String(entry.label))
+		_compare_op_select.set_item_metadata(idx, String(entry.type))
+	_compare_op_select.item_selected.connect(_on_compare_op_selected)
+	cmp_row.add_child(_compare_op_select)
+	_compare_op_section.add_child(_wrap_drawer_row(cmp_row))
+	_config_card_rows.add_child(_compare_op_section)
+	_compare_op_sep = _make_drawer_hairline()
+	_compare_op_sep.hide()
+	_config_card_rows.add_child(_compare_op_sep)
+
+	# Constant value row
 	_value_section = VBoxContainer.new()
 	_value_section.name = "NodeValueSection"
-	_value_section.add_theme_constant_override("separation", 4)
-	_node_form.add_child(_value_section)
-
-	_value_label = Label.new()
-	_value_label.text = "常量值"
-	_value_label.theme_type_variation = &"SectionTitle"
-	_value_label.add_theme_font_size_override("font_size", 12)
-	_value_section.add_child(_value_label)
-
+	_value_section.add_theme_constant_override("separation", 0)
+	var val_row := HBoxContainer.new()
+	val_row.add_theme_constant_override("separation", 8)
+	_value_label = _make_row_label("常量值")
+	val_row.add_child(_value_label)
 	_value = LineEdit.new()
 	_value.name = "NodeValueInput"
 	_value.placeholder_text = "常量值"
 	_value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_value.text_submitted.connect(func(_t: String) -> void: _apply_config())
-	_value_section.add_child(_value)
+	_value.focus_exited.connect(_apply_config)
+	val_row.add_child(_value)
+	_value_section.add_child(_wrap_drawer_row(val_row))
+	_config_card_rows.add_child(_value_section)
+	_value_sep = _make_drawer_hairline()
+	_config_card_rows.add_child(_value_sep)
 
+	# Keep _branch_hint hidden (branch has no node config props; shows only 输入参数)
 	_branch_hint = Label.new()
 	_branch_hint.name = "BranchNodeHint"
-	_branch_hint.text = "条件分支节点根据布尔输入「条件」分流至「为真」或「为假」执行出口，无需额外参数配置。"
-	_branch_hint.theme_type_variation = &"TimelineMutedLabel"
-	_branch_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_branch_hint.hide()
 	_node_form.add_child(_branch_hint)
 
+	# Input listener section (hairline rows inside unified recessed container)
 	_input_listener_section = VBoxContainer.new()
 	_input_listener_section.name = "InputListenerSection"
-	_input_listener_section.add_theme_constant_override("separation", 6)
+	_input_listener_section.add_theme_constant_override("separation", 0)
 	_input_listener_section.hide()
-	_node_form.add_child(_input_listener_section)
-
-	var input_action_label := Label.new()
-	input_action_label.text = "按键映射"
-	input_action_label.theme_type_variation = &"SectionTitle"
-	input_action_label.add_theme_font_size_override("font_size", 12)
-	_input_listener_section.add_child(input_action_label)
+	_config_card_rows.add_child(_input_listener_section)
 
 	var input_action_row := HBoxContainer.new()
 	input_action_row.add_theme_constant_override("separation", 6)
-	_input_listener_section.add_child(input_action_row)
-
+	input_action_row.add_child(_make_row_label("按键映射"))
 	_input_action_select = OptionButton.new()
 	_input_action_select.name = "ListenInputActionSelect"
 	_input_action_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_input_action_select.fit_to_longest_item = false
 	_input_action_select.clip_text = true
-	_input_action_select.tooltip_text = "选择监听的逻辑按键映射；具体物理按键可在按键映射表中配置。"
+	_input_action_select.tooltip_text = "选择监听的逻辑按键映射"
 	_input_action_select.item_selected.connect(_on_input_listener_changed)
 	input_action_row.add_child(_input_action_select)
-
 	_input_map_button = Button.new()
 	_input_map_button.name = "OpenInputMapButton"
-	_input_map_button.text = "按键映射表"
+	_input_map_button.text = "映射"
 	_input_map_button.theme_type_variation = &"ToolbarButton"
 	_input_map_button.focus_mode = Control.FOCUS_NONE
-	_input_map_button.tooltip_text = "打开按键映射表窗口，配置各逻辑按键对应的键盘、鼠标或手柄输入。"
+	_input_map_button.tooltip_text = "打开按键映射表窗口"
 	_input_map_button.pressed.connect(_open_input_map_editor)
 	input_action_row.add_child(_input_map_button)
+	_input_listener_section.add_child(_wrap_drawer_row(input_action_row))
 
 	_input_action_warning = Label.new()
 	_input_action_warning.name = "ListenInputActionWarning"
@@ -548,12 +702,10 @@ func _build_node_config_form() -> void:
 	_input_action_warning.hide()
 	_input_listener_section.add_child(_input_action_warning)
 
-	var input_mode_label := Label.new()
-	input_mode_label.text = "交互方式"
-	input_mode_label.theme_type_variation = &"SectionTitle"
-	input_mode_label.add_theme_font_size_override("font_size", 12)
-	_input_listener_section.add_child(input_mode_label)
-
+	_input_listener_section.add_child(_make_drawer_hairline())
+	var input_mode_row := HBoxContainer.new()
+	input_mode_row.add_theme_constant_override("separation", 8)
+	input_mode_row.add_child(_make_row_label("交互方式"))
 	_input_mode_select = OptionButton.new()
 	_input_mode_select.name = "ListenInputModeSelect"
 	_input_mode_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -562,20 +714,18 @@ func _build_node_config_form() -> void:
 		_input_mode_select.add_item(String(entry.label))
 		_input_mode_select.set_item_metadata(idx, String(entry.id))
 	_input_mode_select.item_selected.connect(_on_input_listener_changed)
-	_input_listener_section.add_child(_input_mode_select)
+	input_mode_row.add_child(_input_mode_select)
+	_input_listener_section.add_child(_wrap_drawer_row(input_mode_row))
 
 	_input_hold_section = VBoxContainer.new()
 	_input_hold_section.name = "ListenInputHoldSection"
-	_input_hold_section.add_theme_constant_override("separation", 4)
+	_input_hold_section.add_theme_constant_override("separation", 0)
 	_input_hold_section.hide()
 	_input_listener_section.add_child(_input_hold_section)
-
-	var input_hold_label := Label.new()
-	input_hold_label.text = "长按时长（秒）"
-	input_hold_label.theme_type_variation = &"SectionTitle"
-	input_hold_label.add_theme_font_size_override("font_size", 12)
-	_input_hold_section.add_child(input_hold_label)
-
+	_input_hold_section.add_child(_make_drawer_hairline())
+	var hold_row := HBoxContainer.new()
+	hold_row.add_theme_constant_override("separation", 8)
+	hold_row.add_child(_make_row_label("长按时长"))
 	_input_hold_spin = SpinBox.new()
 	_input_hold_spin.name = "ListenInputHoldSpinBox"
 	_input_hold_spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -584,49 +734,38 @@ func _build_node_config_form() -> void:
 	_input_hold_spin.step = 0.05
 	_input_hold_spin.suffix = " s"
 	_input_hold_spin.value = DEFAULT_HOLD_SECONDS
+	_input_hold_spin.tooltip_text = "持续按住达到该时长后触发一次，松开后重置计时"
 	_input_hold_spin.value_changed.connect(_on_input_listener_changed)
-	_input_hold_section.add_child(_input_hold_spin)
+	hold_row.add_child(_input_hold_spin)
+	_input_hold_section.add_child(_wrap_drawer_row(hold_row))
 
-	var input_hold_hint := Label.new()
-	input_hold_hint.text = "持续按住达到该时长后触发一次，松开后重置计时；节点激活时若按键已按住，从激活时刻起重新计时。"
-	input_hold_hint.theme_type_variation = &"TimelineMutedLabel"
-	input_hold_hint.add_theme_font_size_override("font_size", 11)
-	input_hold_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_input_hold_section.add_child(input_hold_hint)
-
+	# Tag listener section
 	_tag_listener_section = VBoxContainer.new()
 	_tag_listener_section.name = "TagListenerSection"
-	_tag_listener_section.add_theme_constant_override("separation", 6)
+	_tag_listener_section.add_theme_constant_override("separation", 0)
 	_tag_listener_section.hide()
-	_node_form.add_child(_tag_listener_section)
-
-	var tag_target_label := Label.new()
-	tag_target_label.text = "目标 Tag"
-	tag_target_label.theme_type_variation = &"SectionTitle"
-	tag_target_label.add_theme_font_size_override("font_size", 12)
-	_tag_listener_section.add_child(tag_target_label)
+	_config_card_rows.add_child(_tag_listener_section)
 
 	var tag_row := HBoxContainer.new()
 	tag_row.add_theme_constant_override("separation", 6)
-	_tag_listener_section.add_child(tag_row)
-
+	tag_row.add_child(_make_row_label("目标 Tag"))
 	_tag_select = OptionButton.new()
 	_tag_select.name = "ListenTagSelect"
 	_tag_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tag_select.fit_to_longest_item = false
 	_tag_select.clip_text = true
-	_tag_select.tooltip_text = "选择监听的托管 Tag（保存稳定的 Tag ID）。"
+	_tag_select.tooltip_text = "选择监听的托管 Tag"
 	_tag_select.item_selected.connect(_on_tag_listener_changed)
 	tag_row.add_child(_tag_select)
-
 	_tag_manager_button = Button.new()
 	_tag_manager_button.name = "OpenTagManagerButton"
-	_tag_manager_button.text = "Tag 管理"
+	_tag_manager_button.text = "管理"
 	_tag_manager_button.theme_type_variation = &"ToolbarButton"
 	_tag_manager_button.focus_mode = Control.FOCUS_NONE
-	_tag_manager_button.tooltip_text = "打开 Tag 管理窗口，新增、重命名或管理项目 TAG。"
+	_tag_manager_button.tooltip_text = "打开 Tag 管理窗口"
 	_tag_manager_button.pressed.connect(_open_tag_manager)
 	tag_row.add_child(_tag_manager_button)
+	_tag_listener_section.add_child(_wrap_drawer_row(tag_row))
 
 	_tag_warning = Label.new()
 	_tag_warning.name = "ListenTagWarning"
@@ -636,12 +775,10 @@ func _build_node_config_form() -> void:
 	_tag_warning.hide()
 	_tag_listener_section.add_child(_tag_warning)
 
-	var tag_phase_label := Label.new()
-	tag_phase_label.text = "监听阶段"
-	tag_phase_label.theme_type_variation = &"SectionTitle"
-	tag_phase_label.add_theme_font_size_override("font_size", 12)
-	_tag_listener_section.add_child(tag_phase_label)
-
+	_tag_listener_section.add_child(_make_drawer_hairline())
+	var tag_phase_row := HBoxContainer.new()
+	tag_phase_row.add_theme_constant_override("separation", 8)
+	tag_phase_row.add_child(_make_row_label("监听阶段"))
 	_tag_phase_select = OptionButton.new()
 	_tag_phase_select.name = "ListenTagPhaseSelect"
 	_tag_phase_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -650,47 +787,33 @@ func _build_node_config_form() -> void:
 		_tag_phase_select.add_item(String(entry.label))
 		_tag_phase_select.set_item_metadata(idx, String(entry.id))
 	_tag_phase_select.item_selected.connect(_on_tag_listener_changed)
-	_tag_listener_section.add_child(_tag_phase_select)
+	tag_phase_row.add_child(_tag_phase_select)
+	_tag_listener_section.add_child(_wrap_drawer_row(tag_phase_row))
 
-	var tag_phase_hint := Label.new()
-	tag_phase_hint.text = "添加（计数 0→1）、移除（计数 1→0）、刷新（持有期间再次获得或主动刷新）；每次变化仅触发一次。"
-	tag_phase_hint.theme_type_variation = &"TimelineMutedLabel"
-	tag_phase_hint.add_theme_font_size_override("font_size", 11)
-	tag_phase_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_tag_listener_section.add_child(tag_phase_hint)
-
+	# Custom event listener section
 	_custom_event_listener_section = VBoxContainer.new()
 	_custom_event_listener_section.name = "CustomEventListenerSection"
-	_custom_event_listener_section.add_theme_constant_override("separation", 6)
+	_custom_event_listener_section.add_theme_constant_override("separation", 0)
 	_custom_event_listener_section.hide()
-	_node_form.add_child(_custom_event_listener_section)
+	_config_card_rows.add_child(_custom_event_listener_section)
 
-	var custom_event_key_label := Label.new()
-	custom_event_key_label.text = "事件关键字"
-	custom_event_key_label.theme_type_variation = &"SectionTitle"
-	custom_event_key_label.add_theme_font_size_override("font_size", 12)
-	_custom_event_listener_section.add_child(custom_event_key_label)
-
+	var ce_key_row := HBoxContainer.new()
+	ce_key_row.add_theme_constant_override("separation", 8)
+	ce_key_row.add_child(_make_row_label("事件关键字"))
 	_custom_event_key = LineEdit.new()
 	_custom_event_key.name = "ListenCustomEventKeyInput"
-	_custom_event_key.placeholder_text = "输入自定义事件关键字"
+	_custom_event_key.placeholder_text = "自定义事件关键字"
 	_custom_event_key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_custom_event_key.tooltip_text = "开放字符串关键字，与 Timeline 自定义事件区间、帧事件及 send_event 匹配"
 	_custom_event_key.text_submitted.connect(func(_t: String) -> void: _apply_config())
-	_custom_event_listener_section.add_child(_custom_event_key)
+	_custom_event_key.focus_exited.connect(_apply_config)
+	ce_key_row.add_child(_custom_event_key)
+	_custom_event_listener_section.add_child(_wrap_drawer_row(ce_key_row))
 
-	var custom_event_hint := Label.new()
-	custom_event_hint.text = "开放字符串关键字，无需在图事件中预声明；与 Timeline 自定义事件区间、帧事件及脚本 send_event 匹配。"
-	custom_event_hint.theme_type_variation = &"TimelineMutedLabel"
-	custom_event_hint.add_theme_font_size_override("font_size", 11)
-	custom_event_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_custom_event_listener_section.add_child(custom_event_hint)
-
-	var custom_event_timing_label := Label.new()
-	custom_event_timing_label.text = "监听时机"
-	custom_event_timing_label.theme_type_variation = &"SectionTitle"
-	custom_event_timing_label.add_theme_font_size_override("font_size", 12)
-	_custom_event_listener_section.add_child(custom_event_timing_label)
-
+	_custom_event_listener_section.add_child(_make_drawer_hairline())
+	var ce_timing_row := HBoxContainer.new()
+	ce_timing_row.add_theme_constant_override("separation", 8)
+	ce_timing_row.add_child(_make_row_label("监听时机"))
 	_custom_event_timing_select = OptionButton.new()
 	_custom_event_timing_select.name = "ListenCustomEventTimingSelect"
 	_custom_event_timing_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -699,33 +822,89 @@ func _build_node_config_form() -> void:
 		_custom_event_timing_select.add_item(String(entry.label))
 		_custom_event_timing_select.set_item_metadata(idx, String(entry.id))
 	_custom_event_timing_select.item_selected.connect(_on_custom_event_listener_changed)
-	_custom_event_listener_section.add_child(_custom_event_timing_select)
+	ce_timing_row.add_child(_custom_event_timing_select)
+	_custom_event_listener_section.add_child(_wrap_drawer_row(ce_timing_row))
 
+	# --- Section 2: 输入参数 (Wired = read-only badge; Unwired = editable input control) ---
+	_inputs_section_wrap = VBoxContainer.new()
+	_inputs_section_wrap.name = "NodeInputsSectionWrap"
+	_inputs_section_wrap.add_theme_constant_override("separation", 6)
+	_inputs_section_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_inputs_section_wrap.hide()
+	_node_form.add_child(_inputs_section_wrap)
+
+	var inputs_heading := Label.new()
+	inputs_heading.text = "输入参数"
+	inputs_heading.theme_type_variation = &"TimelineMutedLabel"
+	inputs_heading.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+	_inputs_section_wrap.add_child(inputs_heading)
+
+	var inputs_card := PanelContainer.new()
+	inputs_card.name = "NodeInputsRecessedCard"
+	inputs_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inputs_card.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_MD, Vector2.ZERO))
+	_inputs_section_wrap.add_child(inputs_card)
+
+	_inputs_list = VBoxContainer.new()
+	_inputs_list.name = "NodeInputsList"
+	_inputs_list.add_theme_constant_override("separation", 0)
+	_inputs_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inputs_card.add_child(_inputs_list)
+
+	# Keep _form_status for error reporting (displayed inside tonal footer when active)
 	_form_status = Label.new()
 	_form_status.name = "NodeFormStatus"
-	_form_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_form_status.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
 	_form_status.hide()
 	_node_form.add_child(_form_status)
 
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 8)
-	_node_form.add_child(actions)
+	# --- Integrated Tonal Footer: validation status left, quiet danger delete right ---
+	var footer := PanelContainer.new()
+	footer.name = "NodeConfigTonalFooter"
+	footer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	footer.add_theme_stylebox_override("panel", WorkspaceTheme.tonal_footer_surface(Vector2(10, 8)))
+	_node_form.add_child(footer)
+
+	var footer_row := HBoxContainer.new()
+	footer_row.add_theme_constant_override("separation", 6)
+	footer.add_child(footer_row)
+
+	_form_valid_dot = Label.new()
+	_form_valid_dot.text = "●"
+	_form_valid_dot.add_theme_font_size_override("font_size", 10)
+	_form_valid_dot.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS)
+	_form_valid_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	footer_row.add_child(_form_valid_dot)
+
+	_form_valid_label = Label.new()
+	_form_valid_label.name = "NodeValidationLabel"
+	_form_valid_label.text = "节点有效"
+	_form_valid_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+	_form_valid_label.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS)
+	_form_valid_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_form_valid_label.clip_text = true
+	_form_valid_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	footer_row.add_child(_form_valid_label)
 
 	_apply_button = Button.new()
 	_apply_button.name = "ApplyNodeConfigButton"
-	_apply_button.text = "应用节点配置"
-	_apply_button.theme_type_variation = &"TimelinePrimaryButton"
-	_apply_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_apply_button.text = "应用"
+	_apply_button.hide()
 	_apply_button.pressed.connect(_apply_config)
-	actions.add_child(_apply_button)
+	footer_row.add_child(_apply_button)
 
 	_delete_node_button = Button.new()
 	_delete_node_button.name = "DeleteNodeButton"
 	_delete_node_button.text = "删除节点"
-	_delete_node_button.theme_type_variation = &"DangerButton"
+	_delete_node_button.focus_mode = Control.FOCUS_NONE
+	_delete_node_button.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+	_delete_node_button.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+	_delete_node_button.add_theme_color_override("font_hover_color", Color.WHITE)
+	_delete_node_button.add_theme_color_override("font_pressed_color", Color.WHITE)
+	_delete_node_button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(Color.TRANSPARENT, Color.TRANSPARENT, WorkspaceTheme.RADIUS_SM, Vector2(8, 3)))
+	_delete_node_button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.DANGER_SOFT, Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.55), WorkspaceTheme.RADIUS_SM, Vector2(8, 3)))
+	_delete_node_button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.CLOSE_HOVER, WorkspaceTheme.DANGER, WorkspaceTheme.RADIUS_SM, Vector2(8, 3)))
 	_delete_node_button.pressed.connect(delete_selected)
-	actions.add_child(_delete_node_button)
+	footer_row.add_child(_delete_node_button)
 
 func _enter_tree() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -779,7 +958,7 @@ func _restore_reparent_view() -> void:
 func _hide_popups() -> void:
 	if is_instance_valid(_node_menu): _node_menu.hide()
 	if is_instance_valid(_field_drop_menu): _field_drop_menu.hide()
-	for opt: OptionButton in [_type, _palette, _action_preset, _input_action_select, _input_mode_select, _tag_select, _tag_phase_select, _custom_event_timing_select]:
+	for opt: OptionButton in [_type, _palette, _action_preset, _compare_op_select, _input_action_select, _input_mode_select, _tag_select, _tag_phase_select, _custom_event_timing_select]:
 		if is_instance_valid(opt):
 			var popup: PopupMenu = opt.get_popup()
 			if is_instance_valid(popup): popup.hide()
@@ -905,14 +1084,9 @@ func _display_inputs(node: Dictionary, resolved_types: Dictionary) -> Array:
 		if not names.has(key): names.append(key)
 	return names
 
-func _port_tooltip(type: int, has_default: bool = false, default_value: Variant = null, extra_hint: String = "") -> String:
+func _port_tooltip(type: int, _has_default: bool = false, _default_value: Variant = null, _extra_hint: String = "") -> String:
 	if type not in Types.SUPPORTED: return UNRESOLVED_TYPE_TEXT
-	var text := "类型：" + Types.type_name(type)
-	if has_default:
-		text += "（可选，默认：%s）" % Values.value_text(default_value)
-	if not extra_hint.is_empty():
-		text += "\n" + extra_hint
-	return text
+	return "类型：" + Types.type_name(type)
 
 func _is_entry_like(node_type: String) -> bool:
 	return node_type == "entry" or node_type in LISTENER_KINDS
@@ -1034,18 +1208,51 @@ func _rebuild() -> void:
 			input_types[key] = resolved_inputs.get(key, TYPE_NIL)
 			inputs.append(key)
 			rows.append({"left": key, "right": "", "data": true})
+		var input_values: Dictionary = config.get("input_values", {}) if config.get("input_values", {}) is Dictionary else {}
+		var wired_inputs: Dictionary = source.get("inputs", {}) if source.get("inputs", {}) is Dictionary else {}
 		for i in range(rows.size()):
 			var row: Dictionary = rows[i]
-			var label := Label.new()
-			var left_label: String = PORT_LABELS.get(row.left, row.left)
-			if row.data and not row.left.is_empty() and resolved_defaults.has(row.left):
-				left_label += " (可选)"
-			label.text = "%s     %s" % [left_label, PORT_LABELS.get(row.right, row.right)]
-			label.custom_minimum_size.x = 140
-			label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			label.add_theme_font_size_override("font_size", 12)
-			label.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
-			node.add_child(label)
+			var slot_row := HBoxContainer.new()
+			slot_row.custom_minimum_size = Vector2(148, 22)
+			slot_row.add_theme_constant_override("separation", 8)
+			slot_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var left_label_text: String = PORT_LABELS.get(row.left, row.left)
+			var right_label_text: String = PORT_LABELS.get(row.right, row.right)
+			if not left_label_text.is_empty():
+				var l_lbl := Label.new()
+				l_lbl.text = left_label_text
+				l_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				l_lbl.add_theme_font_size_override("font_size", 12)
+				l_lbl.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+				l_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				slot_row.add_child(l_lbl)
+				if row.data and not wired_inputs.has(row.left) and input_values.has(row.left):
+					var chip := PanelContainer.new()
+					chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+					chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+					chip.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(6, 1)))
+					var chip_lbl := Label.new()
+					chip_lbl.text = Values.value_text(input_values[row.left])
+					chip_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+					chip_lbl.add_theme_font_override("font", WorkspaceTheme.mono_font())
+					chip_lbl.add_theme_font_size_override("font_size", 11)
+					chip_lbl.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
+					chip.add_child(chip_lbl)
+					slot_row.add_child(chip)
+			var spacer := Control.new()
+			spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			slot_row.add_child(spacer)
+			if not right_label_text.is_empty():
+				var r_lbl := Label.new()
+				r_lbl.text = right_label_text
+				r_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+				r_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				r_lbl.add_theme_font_size_override("font_size", 12)
+				r_lbl.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+				r_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				slot_row.add_child(r_lbl)
+			node.add_child(slot_row)
 			var left_type := 0
 			var right_type := 0
 			var left_color := WorkspaceTheme.PIN_EXEC
@@ -1107,8 +1314,10 @@ func _rebuild() -> void:
 		canvas.move_child(_debug_layer, canvas.get_child_count() - 1)
 		_debug_layer.queue_redraw()
 	_rebuild_markers()
-	_status.text = "单击节点配置；右键空白处创建节点；Delete 删除所选节点。Ctrl+S 保存，Ctrl+Shift+K 校验。"
-	_status.remove_theme_color_override("font_color")
+	var edge_count := 0
+	for n in document.nodes:
+		edge_count += (n.get("inputs", {}) as Dictionary).size() + (n.get("next", {}) as Dictionary).size()
+	_set_graph_status("%d 个节点 · %d 条连线" % [document.nodes.size(), edge_count], false, true)
 	if not selected_id.is_empty() and not _node(selected_id).is_empty():
 		var keep_open: bool = _open_drawer_on_rebuild or (is_instance_valid(config_drawer) and config_drawer.is_open() and config_drawer.get_content() == _node_form)
 		_open_drawer_on_rebuild = false
@@ -1348,11 +1557,26 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			var vp := get_viewport()
 			if vp != null: vp.set_input_as_handled()
 
+func _node_category(node_type: String) -> String:
+	if _is_entry_like(node_type): return "event"
+	if node_type == "branch": return "control"
+	if node_type in Compiler.PURE: return "data"
+	return "business"
+
 func _node_accent(node_type: String) -> Color:
-	if _is_entry_like(node_type): return WorkspaceTheme.BP_EVENT
-	if node_type == "branch": return WorkspaceTheme.BP_CONTROL
-	if node_type in Compiler.PURE: return WorkspaceTheme.BP_DATA
-	return WorkspaceTheme.BP_BUSINESS
+	return WorkspaceTheme.bp_color(_node_category(node_type))
+
+func _set_graph_status(message: String, is_error: bool = false, is_ok: bool = false) -> void:
+	if is_instance_valid(_status):
+		_status.text = message
+		if is_error:
+			_status.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+		elif is_ok:
+			_status.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+		else:
+			_status.remove_theme_color_override("font_color")
+	if is_instance_valid(_status_dot):
+		_status_dot.add_theme_color_override("font_color", WorkspaceTheme.DANGER if is_error else (WorkspaceTheme.SUCCESS if is_ok else WorkspaceTheme.MUTED))
 
 func _value_placeholder(value_type: int) -> String:
 	match value_type:
@@ -1364,7 +1588,7 @@ func _value_placeholder(value_type: int) -> String:
 		TYPE_VECTOR3: return "x, y, z（如 0, 0, 0）"
 	return "常量值"
 
-func _format_key_hint(node_type: String, config: Dictionary = {}) -> String:
+func _format_key_hint(node_type: String, _config: Dictionary = {}) -> String:
 	match node_type:
 		"entry":
 			var hint := "保留入口：enter / exit / physics / frame"
@@ -1401,31 +1625,10 @@ func _format_key_hint(node_type: String, config: Dictionary = {}) -> String:
 			return "需与可达入口事件的参数签名一致（如 delta / reason）"
 		"call":
 			var actions := _editor_actions()
-			var action_key := String(config.get("action", ""))
 			var builtin_names := PackedStringArray()
 			for id in actions.keys():
 				builtin_names.append(String(id))
-			var lines := PackedStringArray()
-			lines.append("内置能力：%s（亦可填写自定义宿主能力 ID）" % ", ".join(builtin_names))
-			if actions.has(action_key):
-				var action_def: Dictionary = actions[action_key]
-				var action_inputs: Dictionary = action_def.get("inputs", {})
-				var action_defaults: Dictionary = action_def.get("defaults", {})
-				var required_parts := PackedStringArray()
-				var optional_parts := PackedStringArray()
-				for port_name in action_inputs:
-					var port_label := "%s (%s)" % [String(PORT_LABELS.get(port_name, port_name)), Types.type_name(int(action_inputs[port_name]))]
-					if action_defaults.has(port_name):
-						optional_parts.append("%s = %s" % [port_label, Values.value_text(action_defaults[port_name])])
-					else:
-						required_parts.append(port_label)
-				if not required_parts.is_empty():
-					lines.append("必填入参：" + "、".join(required_parts))
-				if not optional_parts.is_empty():
-					lines.append("可选入参（不连线采用默认值）：" + "、".join(optional_parts))
-				if action_key == "play_animation":
-					lines.append("提示：覆盖融合时长/覆盖融合曲线不连线（或 < 0）时，自动使用集中式动画融合配置表。")
-			return "\n".join(lines)
+			return "内置能力：%s（亦可填写自定义宿主能力 ID）" % ", ".join(builtin_names)
 	return ""
 
 func _select_option_by_metadata(option: OptionButton, expected: String) -> bool:
@@ -1576,13 +1779,224 @@ func _on_type_selected(index: int) -> void:
 	elif node_type in ["argument", "add", "less", "equal"]:
 		_apply_config()
 
+func _on_compare_op_selected(index: int) -> void:
+	if _syncing_form or selected_id.is_empty() or document == null or not is_instance_valid(_compare_op_select): return
+	var next_type := String(_compare_op_select.get_item_metadata(index))
+	if next_type not in ["less", "equal"]: return
+	var nodes: Array = document.nodes.duplicate(true)
+	var changed := false
+	for node in nodes:
+		if String(node.id) != selected_id: continue
+		if String(node.get("type", "")) == next_type: return
+		node["type"] = next_type
+		var cfg: Dictionary = node.get("config", {})
+		if next_type == "less" and int(cfg.get("value_type", TYPE_INT)) not in [TYPE_INT, TYPE_FLOAT]:
+			cfg["value_type"] = TYPE_INT
+			node["config"] = cfg
+		changed = true
+	if changed:
+		_commit(nodes, "修改比较方式")
+
 func _set_form_error(message: String) -> void:
 	if is_instance_valid(_form_status):
 		_form_status.text = message
-		_form_status.visible = not message.is_empty()
-	if not message.is_empty() and is_instance_valid(_status):
-		_status.text = message
-		_status.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+	if not message.is_empty():
+		_update_drawer_validation_footer(message)
+		_set_graph_status(message, true)
+
+func _update_drawer_validation_footer(override_error: String = "") -> void:
+	if not is_instance_valid(_form_valid_dot) or not is_instance_valid(_form_valid_label):
+		return
+	var err_msg := override_error
+	if err_msg.is_empty() and document != null and not selected_id.is_empty():
+		var compiler := Compiler.new()
+		compiler.compile(document, schema.fields if schema != null else {}, _editor_actions())
+		var prefix := selected_id + ": "
+		for err in compiler.errors:
+			if err.begins_with(prefix):
+				err_msg = err.substr(prefix.length())
+				break
+	if err_msg.is_empty():
+		_form_valid_dot.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS)
+		_form_valid_label.text = "节点有效"
+		_form_valid_label.tooltip_text = "当前节点配置有效"
+		_form_valid_label.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS)
+	else:
+		_form_valid_dot.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+		_form_valid_label.text = err_msg
+		_form_valid_label.tooltip_text = err_msg
+		_form_valid_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+
+func _commit_manual_input(port_key: String, value: Variant, remove_value: bool = false) -> void:
+	if _syncing_form or selected_id.is_empty() or document == null: return
+	var nodes: Array = document.nodes.duplicate(true)
+	var changed := false
+	for node in nodes:
+		if String(node.id) != selected_id: continue
+		var cfg: Dictionary = node.get("config", {}).duplicate(true)
+		var ivals: Dictionary = cfg.get("input_values", {}).duplicate(true) if cfg.get("input_values", {}) is Dictionary else {}
+		if remove_value:
+			if ivals.has(port_key):
+				ivals.erase(port_key)
+				changed = true
+		else:
+			if not ivals.has(port_key) or ivals[port_key] != value:
+				ivals[port_key] = value
+				changed = true
+		if changed:
+			if ivals.is_empty():
+				cfg.erase("input_values")
+			else:
+				cfg["input_values"] = ivals
+			node["config"] = cfg
+	if changed:
+		_commit(nodes, "编辑节点输入参数")
+
+func _rebuild_drawer_inputs(node: Dictionary) -> void:
+	if not is_instance_valid(_inputs_section_wrap) or not is_instance_valid(_inputs_list):
+		return
+	for child in _inputs_list.get_children():
+		_inputs_list.remove_child(child)
+		child.queue_free()
+	var fields: Dictionary = schema.fields if schema != null else {}
+	var variables: Dictionary = document.variables if document != null and document.variables is Dictionary else {}
+	var compiler := Compiler.new()
+	var resolved_inputs := compiler.resolve_input_types(node, fields, variables, _editor_actions(), _editor_events())
+	var input_keys := _display_inputs(node, resolved_inputs)
+	if input_keys.is_empty():
+		_inputs_section_wrap.hide()
+		return
+	_inputs_section_wrap.show()
+	var wired_inputs: Dictionary = node.get("inputs", {}) if node.get("inputs", {}) is Dictionary else {}
+	var config: Dictionary = node.get("config", {}) if node.get("config", {}) is Dictionary else {}
+	var manual_values: Dictionary = config.get("input_values", {}) if config.get("input_values", {}) is Dictionary else {}
+	for idx in range(input_keys.size()):
+		if idx > 0:
+			_inputs_list.add_child(_make_drawer_hairline())
+		var port_key := String(input_keys[idx])
+		var port_type: int = int(resolved_inputs.get(port_key, TYPE_NIL))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+		var dot := TextureRect.new()
+		dot.texture = _get_pin_dot_texture()
+		dot.modulate = WorkspaceTheme.pin_color(port_type)
+		dot.custom_minimum_size = Vector2(8, 8)
+		dot.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(dot)
+
+		var name_lbl := Label.new()
+		name_lbl.text = String(PORT_LABELS.get(port_key, port_key))
+		name_lbl.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_BODY)
+		name_lbl.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		name_lbl.clip_text = true
+		name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		name_lbl.tooltip_text = _port_tooltip(port_type)
+		row.add_child(name_lbl)
+
+		var is_wired := wired_inputs.has(port_key) and not String(wired_inputs[port_key]).is_empty()
+		if is_wired:
+			var src_id := String(wired_inputs[port_key])
+			var src_node := _node(src_id)
+			var src_tip := "已连线来源：%s" % (_node_title(src_node) if not src_node.is_empty() else src_id)
+			var badge := PanelContainer.new()
+			badge.name = "WiredBadge_%s" % port_key
+			badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			badge.tooltip_text = src_tip
+			badge.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(
+				WorkspaceTheme.ACCENT_BG,
+				Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.35),
+				Vector2(8, 3)
+			))
+			var badge_row := HBoxContainer.new()
+			badge_row.add_theme_constant_override("separation", 5)
+			badge.add_child(badge_row)
+			var link_tex := _get_link_icon()
+			if link_tex != null:
+				var icon_rect := TextureRect.new()
+				icon_rect.texture = link_tex
+				icon_rect.modulate = WorkspaceTheme.ACCENT
+				icon_rect.custom_minimum_size = Vector2(12, 12)
+				icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+				icon_rect.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				badge_row.add_child(icon_rect)
+			var badge_lbl := Label.new()
+			badge_lbl.text = "已连线"
+			badge_lbl.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+			badge_lbl.add_theme_color_override("font_color", WorkspaceTheme.ACCENT)
+			badge_row.add_child(badge_lbl)
+			row.add_child(badge)
+		else:
+			var has_manual := manual_values.has(port_key)
+			var manual_val: Variant = manual_values.get(port_key) if has_manual else null
+			match port_type:
+				TYPE_BOOL:
+					var chk := CheckBox.new()
+					chk.name = "ManualInput_%s" % port_key
+					chk.text = "true" if (has_manual and bool(manual_val)) else "false"
+					chk.button_pressed = has_manual and bool(manual_val)
+					chk.focus_mode = Control.FOCUS_NONE
+					chk.toggled.connect(func(pressed: bool) -> void:
+						chk.text = "true" if pressed else "false"
+						_commit_manual_input(port_key, pressed))
+					row.add_child(chk)
+				TYPE_INT:
+					var spin := SpinBox.new()
+					spin.name = "ManualInput_%s" % port_key
+					spin.custom_minimum_size = Vector2(104, 26)
+					spin.min_value = -1000000
+					spin.max_value = 1000000
+					spin.step = 1
+					spin.rounded = true
+					spin.allow_greater = true
+					spin.allow_lesser = true
+					spin.set_value_no_signal(int(manual_val) if has_manual else 0)
+					spin.get_line_edit().alignment = HORIZONTAL_ALIGNMENT_RIGHT
+					spin.value_changed.connect(func(v: float) -> void:
+						_commit_manual_input(port_key, int(roundi(v))))
+					row.add_child(spin)
+				TYPE_FLOAT:
+					var spin := SpinBox.new()
+					spin.name = "ManualInput_%s" % port_key
+					spin.custom_minimum_size = Vector2(104, 26)
+					spin.min_value = -1000000.0
+					spin.max_value = 1000000.0
+					spin.step = 0.01
+					spin.allow_greater = true
+					spin.allow_lesser = true
+					spin.set_value_no_signal(float(manual_val) if has_manual else 0.0)
+					spin.get_line_edit().alignment = HORIZONTAL_ALIGNMENT_RIGHT
+					spin.value_changed.connect(func(v: float) -> void:
+						_commit_manual_input(port_key, v))
+					row.add_child(spin)
+				_:
+					var edit := LineEdit.new()
+					edit.name = "ManualInput_%s" % port_key
+					edit.custom_minimum_size = Vector2(116, 26)
+					edit.alignment = HORIZONTAL_ALIGNMENT_RIGHT if port_type in [TYPE_VECTOR2, TYPE_VECTOR3] else HORIZONTAL_ALIGNMENT_LEFT
+					edit.placeholder_text = "x, y" if port_type == TYPE_VECTOR2 else ("x, y, z" if port_type == TYPE_VECTOR3 else "输入值")
+					edit.text = Values.value_text(manual_val) if has_manual else ""
+					var commit_text := func() -> void:
+						var txt := edit.text
+						if txt.is_empty() and port_type != TYPE_STRING:
+							_commit_manual_input(port_key, null, true)
+							return
+						if port_type in Types.SUPPORTED:
+							var parsed := Values.parse_value(txt, port_type)
+							if parsed.is_empty():
+								_set_form_error("输入参数「%s」与类型不匹配" % String(PORT_LABELS.get(port_key, port_key)))
+								return
+							_commit_manual_input(port_key, parsed.value)
+						else:
+							_commit_manual_input(port_key, txt)
+					edit.text_submitted.connect(func(_t: String) -> void: commit_text.call())
+					edit.focus_exited.connect(commit_text)
+					row.add_child(edit)
+		_inputs_list.add_child(_wrap_drawer_row(row))
 
 func _select(id: String, open_drawer: bool = true) -> void:
 	var node := _node(id)
@@ -1614,9 +2028,15 @@ func _select(id: String, open_drawer: bool = true) -> void:
 
 	if is_instance_valid(_key_section):
 		_key_section.visible = _key.editable
+		var show_preset := (node_type == "call")
+		var preset_wrap := _action_preset_row.get_parent() as Control if is_instance_valid(_action_preset_row) else null
+		if is_instance_valid(preset_wrap):
+			preset_wrap.visible = show_preset
+		if is_instance_valid(_action_preset_sep):
+			_action_preset_sep.visible = show_preset
 		if is_instance_valid(_action_preset):
-			_action_preset.visible = (node_type == "call")
-			if node_type == "call":
+			_action_preset.visible = show_preset
+			if show_preset:
 				var current_action := String(config.get("action", ""))
 				var preset_index := 0
 				for i in range(1, _action_preset.item_count):
@@ -1629,27 +2049,26 @@ func _select(id: String, open_drawer: bool = true) -> void:
 		match node_type:
 			"entry":
 				_key_label.text = "触发事件"
-				_key.placeholder_text = "enter / exit / physics / frame 或自定义事件"
+				_key.placeholder_text = "enter / exit / physics / frame"
 			"emit":
-				_key_label.text = "发送事件"
-				_key.placeholder_text = "已声明的自定义事件名"
+				_key_label.text = "事件名"
+				_key.placeholder_text = "自定义事件名"
 			"read":
 				_key_label.text = "黑板字段名"
-				_key.placeholder_text = "共享黑板中的字段名"
+				_key.placeholder_text = "共享黑板字段"
 			"write":
-				_key_label.text = "黑板字段名（可写）"
-				_key.placeholder_text = "共享黑板中可写的字段名"
+				_key_label.text = "黑板字段名"
+				_key.placeholder_text = "可写黑板字段"
 			"variable", "set_variable":
 				_key_label.text = "私有变量名"
-				_key.placeholder_text = "图变量中的字段名"
+				_key.placeholder_text = "图变量名"
 			"argument":
 				_key_label.text = "事件参数名"
-				_key.placeholder_text = "入口事件的参数名"
+				_key.placeholder_text = "参数名"
 			"call":
 				_key_label.text = "业务能力标识"
-				_key.placeholder_text = "已注册的业务能力 ID（如 notify / play_animation）"
-		_key_hint.text = _format_key_hint(node_type, config)
-		_key_hint.visible = not _key_hint.text.is_empty()
+				_key.placeholder_text = "能力 ID"
+		_key.tooltip_text = _format_key_hint(node_type, config)
 
 	if is_instance_valid(_type_section):
 		_type_section.visible = not _type.disabled
@@ -1658,15 +2077,22 @@ func _select(id: String, open_drawer: bool = true) -> void:
 			"argument": _type_label.text = "参数类型"
 			"add": _type_label.text = "运算类型"
 			"less", "equal": _type_label.text = "比较类型"
-		_type_hint.text = "仅支持整数 (int) 或小数 (float)" if node_type in ["add", "less"] else ""
-		_type_hint.visible = not _type_hint.text.is_empty()
+		_type.tooltip_text = "仅支持整数 (int) 或小数 (float)" if node_type in ["add", "less"] else ""
+
+	if is_instance_valid(_compare_op_section):
+		var is_cmp := node_type in ["less", "equal"]
+		_compare_op_section.visible = is_cmp
+		if is_cmp:
+			_syncing_form = true
+			_select_option_by_metadata(_compare_op_select, node_type)
+			_syncing_form = false
 
 	if is_instance_valid(_value_section):
 		_value_section.visible = _value.editable
 		_value.placeholder_text = _value_placeholder(current_type)
 
 	if is_instance_valid(_branch_hint):
-		_branch_hint.visible = (node_type == "branch")
+		_branch_hint.visible = false
 
 	if is_instance_valid(_input_listener_section):
 		var is_input_listener := node_type == "listen_input"
@@ -1712,14 +2138,39 @@ func _select(id: String, open_drawer: bool = true) -> void:
 				_select_option_by_metadata(_custom_event_timing_select, "begin")
 			_syncing_form = false
 
-	if is_instance_valid(_apply_button):
-		_apply_button.visible = _key.editable or _value.editable or not _type.disabled or node_type in LISTENER_KINDS
+	# Keep internal hairlines cleanly visible ONLY between adjacent visible config rows
+	var show_key := is_instance_valid(_key_section) and _key_section.visible
+	var show_type := is_instance_valid(_type_section) and _type_section.visible
+	var show_cmp := is_instance_valid(_compare_op_section) and _compare_op_section.visible
+	var show_val := is_instance_valid(_value_section) and _value_section.visible
+	var show_listener := node_type in LISTENER_KINDS
+	if is_instance_valid(_key_sep):
+		_key_sep.visible = show_key and (show_type or show_cmp or show_val or show_listener)
+	if is_instance_valid(_type_sep):
+		_type_sep.visible = show_type and (show_cmp or show_val or show_listener)
+	if is_instance_valid(_compare_op_sep):
+		_compare_op_sep.visible = show_cmp and (show_val or show_listener)
+	if is_instance_valid(_value_sep):
+		_value_sep.visible = show_val and show_listener
+
+	if is_instance_valid(_config_section_wrap):
+		var has_cfg_props := show_key or show_type or show_cmp or show_val or show_listener
+		_config_section_wrap.visible = has_cfg_props
+
+	_rebuild_drawer_inputs(node)
+	_update_drawer_validation_footer()
 
 	if open_drawer and is_instance_valid(config_drawer):
 		var summary := _node_summary(node)
-		var drawer_title := kind_label + (" · " + summary if not summary.is_empty() else "")
-		var drawer_subtitle := "节点类型：%s" % node_type
-		config_drawer.open_content(drawer_title, drawer_subtitle, _node_form, _node_accent(node_type), false)
+		var cat_label := String(CATEGORY_LABELS.get(_node_category(node_type), "节点"))
+		var node_caption := kind_label
+		if node_type == "less":
+			node_caption = "%s比较 (<)" % Values.LABELS[type_index]
+		elif node_type == "equal":
+			node_caption = "%s比较 (==)" % Values.LABELS[type_index]
+		elif not summary.is_empty():
+			node_caption = "%s · %s" % [kind_label, summary]
+		config_drawer.open_content("节点配置", "%s · %s" % [node_caption, cat_label], _node_form, _node_accent(node_type), false)
 
 func _commit(nodes: Array, title: String) -> void:
 	edit_requested.emit(document, {"nodes": nodes}, title)
@@ -1897,8 +2348,14 @@ func validate_graph() -> PackedStringArray:
 	var compiler := Compiler.new()
 	compiler.compile(document, schema.fields if schema != null else {}, registry.snapshot())
 	var ok := compiler.errors.is_empty()
-	_status.text = "蓝图校验通过" if ok else "\n".join(compiler.errors)
-	_status.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS if ok else WorkspaceTheme.DANGER)
+	var edge_count := 0
+	if document != null:
+		for n in document.nodes:
+			edge_count += (n.get("inputs", {}) as Dictionary).size() + (n.get("next", {}) as Dictionary).size()
+	var msg := ("编译通过 · %d 个节点 · %d 条连线" % [document.nodes.size() if document != null else 0, edge_count]) if ok else "; ".join(compiler.errors)
+	_set_graph_status(msg, not ok, ok)
+	if not selected_id.is_empty():
+		_update_drawer_validation_footer()
 	return compiler.errors
 
 func _popup_nodes(position: Vector2) -> void:

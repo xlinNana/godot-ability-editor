@@ -70,6 +70,8 @@ var inspect_condition: Callable
 var _add_button: MenuButton
 var _add_menu: PopupMenu
 var _mode: OptionButton
+var _section_label: Label
+var _rows_panel: PanelContainer
 var _rows: VBoxContainer
 var _empty_panel: PanelContainer
 var _empty_hint: Label
@@ -207,33 +209,60 @@ func commit_pending_edits() -> void:
 func _ensure_ui() -> void:
 	if is_instance_valid(_rows):
 		return
-	add_theme_constant_override("separation", 4)
+	add_theme_constant_override("separation", 6)
 
 	var toolbar_card := PanelContainer.new()
 	toolbar_card.name = "TransitionConditionToolbarCard"
-	toolbar_card.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2(6, 3)))
+	var tb_empty := StyleBoxEmpty.new()
+	tb_empty.content_margin_left = 0
+	tb_empty.content_margin_right = 0
+	tb_empty.content_margin_top = 2
+	tb_empty.content_margin_bottom = 0
+	toolbar_card.add_theme_stylebox_override("panel", tb_empty)
 	add_child(toolbar_card)
 
 	var toolbar := HFlowContainer.new()
 	toolbar.name = "TransitionConditionToolbar"
-	toolbar.add_theme_constant_override("h_separation", 5)
-	toolbar.add_theme_constant_override("v_separation", 3)
+	toolbar.add_theme_constant_override("h_separation", 6)
+	toolbar.add_theme_constant_override("v_separation", 4)
 	toolbar_card.add_child(toolbar)
 
-	var section_lbl := Label.new()
-	section_lbl.text = "条件规则"
-	section_lbl.theme_type_variation = "SectionTitle"
-	section_lbl.add_theme_font_size_override("font_size", 11)
-	section_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	toolbar.add_child(section_lbl)
+	_section_label = Label.new()
+	_section_label.text = "跳转条件"
+	_section_label.theme_type_variation = "SectionTitle"
+	_section_label.add_theme_font_size_override("font_size", 12)
+	_section_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	toolbar.add_child(_section_label)
+
+	var tb_spacer := Control.new()
+	tb_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tb_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toolbar.add_child(tb_spacer)
+
+	_mode = OptionButton.new()
+	_mode.name = "TransitionConditionMode"
+	_mode.clip_text = true
+	_mode.custom_minimum_size.y = 22
+	_mode.add_theme_font_size_override("font_size", 11)
+	_mode.add_item("满足全部", Rules.Mode.ALL)
+	_mode.add_item("满足任一", Rules.Mode.ANY)
+	_mode.tooltip_text = "存在两条及以上条件时，选择全部满足或任一满足。"
+	_mode.item_selected.connect(_mode_selected)
+	toolbar.add_child(_mode)
 
 	_add_button = MenuButton.new()
 	_add_button.name = "AddTransitionCondition"
-	_add_button.text = "＋ 添加条件"
+	_add_button.text = "＋ 添加条件 ▾"
 	_add_button.flat = false
 	_add_button.theme_type_variation = "TimelinePrimaryButton"
 	_add_button.custom_minimum_size.y = 22
 	_add_button.add_theme_font_size_override("font_size", 11)
+	_add_button.add_theme_color_override("font_color", Color.WHITE)
+	_add_button.add_theme_color_override("font_hover_color", Color.WHITE)
+	_add_button.add_theme_color_override("font_pressed_color", Color.WHITE)
+	_add_button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL, WorkspaceTheme.ACCENT_FILL, WorkspaceTheme.RADIUS_SM, Vector2(8, 2)))
+	_add_button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL_HOVER, WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(8, 2)))
+	_add_button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL.darkened(0.12), WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(8, 2)))
 	toolbar.add_child(_add_button)
 	_add_menu = _add_button.get_popup()
 	_add_menu.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
@@ -241,26 +270,22 @@ func _ensure_ui() -> void:
 	_add_menu.id_pressed.connect(_add_top_condition)
 	_rebuild_add_menu()
 
-	_mode = OptionButton.new()
-	_mode.name = "TransitionConditionMode"
-	_mode.clip_text = true
-	_mode.custom_minimum_size.y = 22
-	_mode.add_theme_font_size_override("font_size", 11)
-	_mode.add_item("全部满足 (AND)", Rules.Mode.ALL)
-	_mode.add_item("任一满足 (ANY)", Rules.Mode.ANY)
-	_mode.tooltip_text = "存在两条及以上条件时，选择全部满足或任一满足。"
-	_mode.item_selected.connect(_mode_selected)
-	toolbar.add_child(_mode)
+	# Unified recessed list container holding all condition rows separated by 1px hairline dividers.
+	_rows_panel = PanelContainer.new()
+	_rows_panel.name = "TransitionConditionListWell"
+	_rows_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rows_panel.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_MD, Vector2.ZERO))
+	add_child(_rows_panel)
 
 	_rows = VBoxContainer.new()
 	_rows.name = "TransitionConditionRows"
-	_rows.add_theme_constant_override("separation", 4)
+	_rows.add_theme_constant_override("separation", 0)
 	_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	add_child(_rows)
+	_rows_panel.add_child(_rows)
 
 	_empty_panel = PanelContainer.new()
 	_empty_panel.name = "TransitionEmptyHint"
-	_empty_panel.add_theme_stylebox_override("panel", WorkspaceTheme.card_surface(WorkspaceTheme.ROW, WorkspaceTheme.BORDER_SUBTLE, Vector2(8, 6)))
+	_empty_panel.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_MD, Vector2(10, 8)))
 	add_child(_empty_panel)
 
 	_empty_hint = Label.new()
@@ -315,11 +340,15 @@ func refresh(force: bool = false) -> void:
 	var structure := _compute_structure_key(rules, bb_entries, managed_tags, input_actions)
 
 	_mode.visible = rules.conditions.size() >= 2
+	if is_instance_valid(_section_label):
+		_section_label.text = "跳转条件 (%d)" % rules.conditions.size() if not rules.conditions.is_empty() else "跳转条件"
 	_syncing_controls = true
 	var mode_idx := _mode.get_item_index(rules.mode)
 	if mode_idx >= 0:
 		_mode.select(mode_idx)
 	_syncing_controls = false
+	if is_instance_valid(_rows_panel):
+		_rows_panel.visible = not rules.conditions.is_empty()
 	_empty_panel.visible = rules.conditions.is_empty()
 	_rebuild_add_menu()
 	_sync_unique_add_items(rules)
@@ -426,6 +455,13 @@ func _clear_rows() -> void:
 func _rebuild_rows(rules: Rules, bb_entries: Array[Dictionary], managed_tags: Array[Dictionary], input_actions: Array[Dictionary]) -> void:
 	_clear_rows()
 	for index in range(rules.conditions.size()):
+		if index > 0:
+			var divider := ColorRect.new()
+			divider.color = Color(WorkspaceTheme.BORDER_SUBTLE.r, WorkspaceTheme.BORDER_SUBTLE.g, WorkspaceTheme.BORDER_SUBTLE.b, 0.72)
+			divider.custom_minimum_size = Vector2(0, 1)
+			divider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_rows.add_child(divider)
 		var condition := rules.conditions[index]
 		var remove_cb := _remove_top_condition.bind(index)
 		var row := _build_condition_card(
@@ -457,11 +493,25 @@ func _build_condition_card(
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 	var is_group := condition is ConditionGroup
-	var bg := WorkspaceTheme.SURFACE_ELEVATED if (depth % 2 == 1) else WorkspaceTheme.SURFACE
-	var border := Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.45) if is_group else WorkspaceTheme.BORDER_SUBTLE
-	var style := WorkspaceTheme.card_surface(bg, border, Vector2(6, 4))
+	var style := StyleBoxFlat.new()
 	if is_group:
-		style.border_width_left = 3
+		style.bg_color = Color(WorkspaceTheme.SURFACE.r, WorkspaceTheme.SURFACE.g, WorkspaceTheme.SURFACE.b, 0.55) if (depth % 2 == 1) else Color.TRANSPARENT
+		style.border_color = Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.55)
+		style.border_width_left = 2
+		style.border_width_right = 0
+		style.border_width_top = 0
+		style.border_width_bottom = 0 if depth > 0 else 1
+	else:
+		style.bg_color = Color.TRANSPARENT
+		style.border_color = WorkspaceTheme.BORDER_SUBTLE
+		style.border_width_left = 0
+		style.border_width_right = 0
+		style.border_width_top = 0
+		style.border_width_bottom = 0
+	style.content_margin_left = 8
+	style.content_margin_right = 6
+	style.content_margin_top = 6
+	style.content_margin_bottom = 6
 	panel.add_theme_stylebox_override("panel", style)
 
 	var body := VBoxContainer.new()

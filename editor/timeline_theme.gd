@@ -1,32 +1,32 @@
 @tool
 extends RefCounted
-## ProjectX "Shader Graph Compact + Depth" workspace theme (PALETTE_REVISION = 5).
-## Pure neutral gray elevation hierarchy with crisp depth borders, usable in both
-## the Godot editor and headless/standalone previews.
+## ProjectX "Neutral Charcoal Refined + Godot-Native Blue" workspace theme (PALETTE_REVISION = 6).
+## Matte neutral charcoal elevation hierarchy with crisp hairline borders and Godot-native blue
+## interactive accents, usable in both the Godot editor and headless/standalone previews.
 
-const PALETTE_REVISION := 5
+const PALETTE_REVISION := 6
 
 # Elevation surfaces (deepest -> highest)
-const BG_DEEP := Color("181818")
-const BG := Color("1c1c1c")
-const PREVIEW_BG := Color("161616")
-const INPUT_BG := Color("1a1a1a")
-const SURFACE := Color("232323")
-const DRAWER_BG := SURFACE
-const SURFACE_ELEVATED := Color("2c2c2c")
-const SURFACE_HOVER := Color("3a3a3a")
-const HEADER_FILL := Color("353535")
-const HEADER_DIVIDER := Color("262626")
-const INNER_HIGHLIGHT := Color(1.0, 1.0, 1.0, 0.06)
+const BG_DEEP := Color("141517")
+const BG := Color("1a1b1e")
+const PREVIEW_BG := Color("141517")
+const INPUT_BG := Color("16171a")
+const SURFACE := Color("1e2024")
+const DRAWER_BG := Color("24262b")
+const SURFACE_ELEVATED := Color("24262b")
+const SURFACE_HOVER := Color("2a2d34")
+const HEADER_FILL := Color("24262b")
+const HEADER_DIVIDER := Color("2c2f36")
+const INNER_HIGHLIGHT := Color(1.0, 1.0, 1.0, 0.05)
 
 # Borders & hairlines
-const BORDER_SUBTLE := Color("2e2e2e")
-const LINE := Color("3a3a3a")
-const BORDER_STRONG := Color("4a4a4a")
-const NODE_EDGE := Color("121212")
-const CASING := Color("141414")
-const WINDOW_RIM := Color("3d3d3d")
-const WINDOW_RIM_FOCUS := Color("3f6fa8")
+const BORDER_SUBTLE := Color("2c2f36")
+const LINE := Color("2c2f36")
+const BORDER_STRONG := Color("3b3f48")
+const NODE_EDGE := Color("121316")
+const CASING := Color("111214")
+const WINDOW_RIM := Color("3b3f48")
+const WINDOW_RIM_FOCUS := Color("3a76a8")
 
 # Typography scale
 const FONT_CAPTION := 11
@@ -35,85 +35,100 @@ const FONT_HEADING := 13
 const FONT_TITLE := 14
 
 # Typography
-const TEXT := Color("e0e0e0")
-const TEXT_SECONDARY := Color("b4b4b4")
-const MUTED := Color("8a8a8a")
-const DISABLED := Color("5c5c5c")
+const TEXT := Color("ecedf0")
+const TEXT_SECONDARY := Color("9ba1ae")
+const MUTED := Color("8d95a5")
+const DISABLED := Color("5c6270")
 
-# Brand & semantic accents
-const ACCENT := Color("2f8fff")
-const ACCENT_GLOW := Color("4ea0ff")
-const ACCENT_SOFT := Color(0.184, 0.561, 1.0, 0.18)
-const SUCCESS := Color("4fd18b")
-const SUCCESS_SOFT := Color(0.31, 0.82, 0.545, 0.16)
-const WARNING := Color("e5b13b")
-const AMBER := Color("e5b13b")
-const DANGER := Color("e5534b")
-const DANGER_SOFT := Color(0.898, 0.325, 0.294, 0.16)
+# Brand & semantic accents (Godot-Native Blue)
+const ACCENT := Color("5ea8e5")
+const ACCENT_GLOW := Color("76b8ee")
+const ACCENT_FILL := Color("3a76a8")
+const ACCENT_FILL_HOVER := Color("4886b9")
+const ACCENT_BG := Color("192a3b")
+const ACCENT_SOFT := Color(0.369, 0.659, 0.898, 0.20)
+const SUCCESS := Color("34d399")
+const SUCCESS_SOFT := Color("142b24")
+const WARNING := Color("fbbf24")
+const WARNING_SOFT := Color("2d2414")
+const AMBER := Color("fbbf24")
+const DANGER := Color("f87171")
+const DANGER_SOFT := Color("331b1e")
 const CLOSE_HOVER := Color("c42b1c")
-const PURPLE := Color("8f78c8")
-const SAGE := Color("5f9e7f")
-const TAG := Color("cfcfcf")
+const PURPLE := Color("9b8afb")
+const SAGE := Color("34d399")
+const TAG := Color("94a3b8")
 
-# FSM node types
-const FSM_STATE := Color("4d8fe0")
-const FSM_BLEND := Color("3fb6c6")
-const FSM_ALIAS := Color("a67ad8")
-const FSM_CONDUIT := Color("4fb47b")
+# FSM node types & header tints
+const FSM_STATE := Color("5b9bd5")
+const FSM_STATE_HDR := Color("1b2734")
+const FSM_BLEND := Color("2ec4a6")
+const FSM_BLEND_HDR := Color("162926")
+const FSM_ALIAS := Color("e5a93b")
+const FSM_ALIAS_HDR := Color("2a2316")
+const FSM_CONDUIT := Color("9b8afb")
+const FSM_CONDUIT_HDR := Color("221f35")
 
-# Blueprint node categories
-const BP_EVENT := Color("d1574d")
-const BP_CONTROL := Color("d9a441")
-const BP_DATA := Color("53a9c9")
-const BP_BUSINESS := Color("9d7ae0")
+# Blueprint node categories (calm studio midpoint) & header tints
+const BP_EVENT := Color("d96b75")
+const BP_EVENT_HDR := Color("3a2227")
+const BP_CONTROL := Color("5ea8e5")
+const BP_CONTROL_HDR := Color("1e3245")
+const BP_DATA := Color("38b89e")
+const BP_DATA_HDR := Color("1a332f")
+const BP_BUSINESS := Color("d99e38")
+const BP_BUSINESS_HDR := Color("362b1a")
 
-# Blueprint pin types
-const PIN_EXEC := Color("e8e8e8")
-const PIN_BOOL := Color("e5534b")
-const PIN_INT := Color("2ec4b6")
-const PIN_FLOAT := Color("7ccf5a")
-const PIN_STRING := Color("e86fb0")
-const PIN_VECTOR2 := Color("e0b43c")
-const PIN_VECTOR3 := Color("f0c850")
-const PIN_UNRESOLVED := Color("8a8a8a")
+# Blueprint pin types (crisp softened solid)
+const PIN_EXEC := Color("ecedf0")
+const PIN_BOOL := Color("e86e75")
+const PIN_INT := Color("3bc4a8")
+const PIN_FLOAT := Color("4cd696")
+const PIN_STRING := Color("d97ce8")
+const PIN_VECTOR2 := Color("e8b848")
+const PIN_VECTOR3 := Color("eb9648")
+const PIN_UNRESOLVED := Color("6b7280")
 
 # Timeline track categories
-const TRACK_STATE := Color("5f9e7f")
-const TRACK_BEHAVIOR := Color("c99a4b")
-const TRACK_TAG := Color("cfcfcf")
-const TRACK_BLUEPRINT := Color("8f78c8")
+const TRACK_STATE := Color("34d399")
+const TRACK_BEHAVIOR := Color("e5a93b")
+const TRACK_TAG := Color("94a3b8")
+const TRACK_BLUEPRINT := Color("9b8afb")
 
 # Wires & cards
-const WIRE := Color("8c8c8c")
-const WIRE_HOVER := Color("c8c8c8")
-const CARD_BG := Color("2a2a2a")
+const WIRE := Color("525866")
+const WIRE_HOVER := Color("9ba1ae")
+const CARD_BG := Color("1e2024")
 
-# Rows, headers, grids & timeline track fills
-const ROW := Color("1c1c1c")
-const ROW_ALT := Color("202020")
-const ROW_ACTIVE := Color("1e252e")
-const HEADER := Color("232323")
-const HEADER_ALT := Color("262626")
-const HEADER_ACTIVE := Color("242e39")
-const HEADER_HOVER := Color("2a2a2a")
-const GRID := Color("2c2c2c")
-const GRID_MINOR := Color("232323")
-const STATE_FILL := Color("486b5a")
-const BEHAVIOR_FILL := Color("82683d")
-const TAG_FILL := Color("868686")
-const BLUEPRINT_FILL := Color("625682")
-const CONFLICT := Color("e5534b")
+# Rows, headers, grids & timeline T2 soft-pill fills
+const ROW := Color("17181b")
+const ROW_ALT := Color("1a1c20")
+const ROW_ACTIVE := Color("1d242e")
+const HEADER := Color("1e2024")
+const HEADER_ALT := Color("222429")
+const HEADER_ACTIVE := Color("1d242e")
+const HEADER_HOVER := Color("2a2d34")
+const GRID := Color("22242a")
+const GRID_MINOR := Color("1a1c20")
+const STATE_FILL := Color("1e362b")
+const BEHAVIOR_FILL := Color("382b19")
+const TAG_FILL := Color("262a33")
+const BLUEPRINT_FILL := Color("2d2542")
+const ANIM_CLIP_FILL := Color("232934")
+const OUT_OF_RANGE_BG := Color("111214")
+const CONFLICT := Color("f87171")
 
 # Corner radii
 const RADIUS_SM := 4
-const RADIUS_MD := 6
-const RADIUS_LG := 8
-const NODE_RADIUS := 6
+const RADIUS_MD := 5
+const RADIUS_LG := 6
+const NODE_RADIUS := 5
 
 static var _shared: Theme
 static var _mono_font: Font
 static var _semibold_cache: Dictionary = {}
 static var _vignette_tex: Texture2D
+static var _toggle_icons: Dictionary = {}
 
 
 static func pin_color(type: int) -> Color:
@@ -145,6 +160,19 @@ static func bp_color(category: String) -> Color:
 	return BP_DATA
 
 
+static func header_tint_for_category(category: String) -> Color:
+	match category.to_lower():
+		"state", "fsm_state": return FSM_STATE_HDR
+		"blend", "fsm_blend": return FSM_BLEND_HDR
+		"alias", "fsm_alias": return FSM_ALIAS_HDR
+		"conduit", "fsm_conduit": return FSM_CONDUIT_HDR
+		"event", "bp_event": return BP_EVENT_HDR
+		"control", "bp_control": return BP_CONTROL_HDR
+		"data", "bp_data": return BP_DATA_HDR
+		"business", "bp_business": return BP_BUSINESS_HDR
+	return HEADER_FILL
+
+
 static func _editor_theme() -> Theme:
 	if Engine.is_editor_hint() and Engine.has_singleton(&"EditorInterface"):
 		var iface: Object = Engine.get_singleton(&"EditorInterface")
@@ -153,30 +181,35 @@ static func _editor_theme() -> Theme:
 	return null
 
 
-static func ui_font() -> Font:
+static func _editor_theme_font(candidates: Array[StringName]) -> Font:
 	var editor_theme := _editor_theme()
-	if editor_theme != null and editor_theme.has_font(&"main", &"EditorFonts"):
-		var font := editor_theme.get_font(&"main", &"EditorFonts")
-		if font != null:
-			return font
-	return ThemeDB.fallback_font
+	if editor_theme == null:
+		return null
+	var available := PackedStringArray(editor_theme.get_font_list(&"EditorFonts"))
+	for font_name in candidates:
+		if String(font_name) in available:
+			var font := editor_theme.get_font(font_name, &"EditorFonts")
+			if font != null:
+				return font
+	return null
+
+
+static func ui_font() -> Font:
+	var font := _editor_theme_font([&"main"])
+	return font if font != null else ThemeDB.fallback_font
 
 
 static func ui_bold_font() -> Font:
-	var editor_theme := _editor_theme()
-	if editor_theme != null and editor_theme.has_font(&"main_bold", &"EditorFonts"):
-		var font := editor_theme.get_font(&"main_bold", &"EditorFonts")
-		if font != null:
-			return font
+	var font := _editor_theme_font([&"bold", &"title"])
+	if font != null:
+		return font
 	return _synthetic_semibold(ui_font())
 
 
 static func mono_font() -> Font:
-	var editor_theme := _editor_theme()
-	if editor_theme != null and editor_theme.has_font(&"source", &"EditorFonts"):
-		var font := editor_theme.get_font(&"source", &"EditorFonts")
-		if font != null:
-			return font
+	var font := _editor_theme_font([&"source", &"output_source"])
+	if font != null:
+		return font
 	if _mono_font == null:
 		var sys := SystemFont.new()
 		sys.font_names = PackedStringArray(["Cascadia Code", "JetBrains Mono", "Consolas", "Courier New", "monospace"])
@@ -185,11 +218,9 @@ static func mono_font() -> Font:
 
 
 static func semibold_font(base: Font = null) -> Font:
-	var editor_theme := _editor_theme()
-	if editor_theme != null and editor_theme.has_font(&"main_bold", &"EditorFonts"):
-		var font := editor_theme.get_font(&"main_bold", &"EditorFonts")
-		if font != null:
-			return font
+	var font := _editor_theme_font([&"bold", &"title"])
+	if font != null:
+		return font
 	var source: Font = base if base != null else ui_font()
 	return _synthetic_semibold(source)
 
@@ -262,9 +293,9 @@ static func workspace() -> Theme:
 	result.set_color("font_focus_color", "Button", TEXT)
 	result.set_color("font_disabled_color", "Button", DISABLED)
 	result.set_constant("h_separation", "Button", 6)
-	result.set_stylebox("normal", "Button", surface(SURFACE_ELEVATED, NODE_EDGE, RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("normal", "Button", surface(SURFACE_ELEVATED, BORDER_STRONG, RADIUS_SM, Vector2(10, 4)))
 	result.set_stylebox("hover", "Button", surface(SURFACE_HOVER, BORDER_STRONG, RADIUS_SM, Vector2(10, 4)))
-	result.set_stylebox("pressed", "Button", surface(SURFACE_HOVER, ACCENT, RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("pressed", "Button", surface(ACCENT_BG, ACCENT, RADIUS_SM, Vector2(10, 4)))
 	result.set_stylebox("disabled", "Button", surface(SURFACE, BORDER_SUBTLE, RADIUS_SM, Vector2(10, 4)))
 	result.set_stylebox("focus", "Button", surface(Color(0, 0, 0, 0), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.7), RADIUS_SM, Vector2.ZERO))
 
@@ -272,10 +303,12 @@ static func workspace() -> Theme:
 	result.set_color("font_color", "TimelinePrimaryButton", Color("ffffff"))
 	result.set_color("font_hover_color", "TimelinePrimaryButton", Color("ffffff"))
 	result.set_color("font_pressed_color", "TimelinePrimaryButton", Color("ffffff"))
-	result.set_color("font_disabled_color", "TimelinePrimaryButton", MUTED)
-	result.set_stylebox("normal", "TimelinePrimaryButton", surface(ACCENT, Color("1c6ad0"), RADIUS_SM, Vector2(10, 4)))
-	result.set_stylebox("hover", "TimelinePrimaryButton", surface(ACCENT_GLOW, ACCENT, RADIUS_SM, Vector2(10, 4)))
-	result.set_stylebox("pressed", "TimelinePrimaryButton", surface(ACCENT.darkened(0.1), ACCENT_GLOW, RADIUS_SM, Vector2(10, 4)))
+	result.set_color("font_hover_pressed_color", "TimelinePrimaryButton", Color("ffffff"))
+	result.set_color("font_focus_color", "TimelinePrimaryButton", Color("ffffff"))
+	result.set_color("font_disabled_color", "TimelinePrimaryButton", DISABLED)
+	result.set_stylebox("normal", "TimelinePrimaryButton", surface(ACCENT_FILL, ACCENT_FILL, RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("hover", "TimelinePrimaryButton", surface(ACCENT_FILL_HOVER, ACCENT, RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("pressed", "TimelinePrimaryButton", surface(ACCENT_FILL.darkened(0.12), ACCENT, RADIUS_SM, Vector2(10, 4)))
 	result.set_stylebox("disabled", "TimelinePrimaryButton", surface(SURFACE, BORDER_SUBTLE, RADIUS_SM, Vector2(10, 4)))
 
 	result.set_type_variation("TimelineQuietButton", "Button")
@@ -285,7 +318,7 @@ static func workspace() -> Theme:
 	result.set_color("font_disabled_color", "TimelineQuietButton", DISABLED)
 	result.set_stylebox("normal", "TimelineQuietButton", surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(9, 4)))
 	result.set_stylebox("hover", "TimelineQuietButton", surface(SURFACE_HOVER, BORDER_SUBTLE, RADIUS_SM, Vector2(9, 4)))
-	result.set_stylebox("pressed", "TimelineQuietButton", surface(SURFACE_HOVER, ACCENT, RADIUS_SM, Vector2(9, 4)))
+	result.set_stylebox("pressed", "TimelineQuietButton", surface(ACCENT_BG, ACCENT, RADIUS_SM, Vector2(9, 4)))
 	result.set_stylebox("disabled", "TimelineQuietButton", surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(9, 4)))
 
 	result.set_type_variation("ToolbarButton", "Button")
@@ -295,17 +328,17 @@ static func workspace() -> Theme:
 	result.set_color("font_disabled_color", "ToolbarButton", DISABLED)
 	result.set_stylebox("normal", "ToolbarButton", surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(8, 4)))
 	result.set_stylebox("hover", "ToolbarButton", surface(SURFACE_HOVER, BORDER_SUBTLE, RADIUS_SM, Vector2(8, 4)))
-	result.set_stylebox("pressed", "ToolbarButton", surface(SURFACE_HOVER, ACCENT, RADIUS_SM, Vector2(8, 4)))
+	result.set_stylebox("pressed", "ToolbarButton", surface(ACCENT_BG, ACCENT, RADIUS_SM, Vector2(8, 4)))
 	result.set_stylebox("disabled", "ToolbarButton", surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(8, 4)))
 
 	result.set_type_variation("DangerButton", "Button")
-	result.set_color("font_color", "DangerButton", Color("f28b94"))
+	result.set_color("font_color", "DangerButton", DANGER)
 	result.set_color("font_hover_color", "DangerButton", Color("ffffff"))
 	result.set_color("font_pressed_color", "DangerButton", Color("ffffff"))
 	result.set_color("font_disabled_color", "DangerButton", DISABLED)
-	result.set_stylebox("normal", "DangerButton", surface(DANGER_SOFT, Color(DANGER.r, DANGER.g, DANGER.b, 0.45), RADIUS_SM, Vector2(10, 4)))
-	result.set_stylebox("hover", "DangerButton", surface(CLOSE_HOVER, DANGER, RADIUS_SM, Vector2(10, 4)))
-	result.set_stylebox("pressed", "DangerButton", surface(Color("a82417"), DANGER, RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("normal", "DangerButton", surface(DANGER_SOFT, Color(DANGER.r, DANGER.g, DANGER.b, 0.42), RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("hover", "DangerButton", surface(Color("4c2024"), DANGER, RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("pressed", "DangerButton", surface(Color("66262b"), DANGER, RADIUS_SM, Vector2(10, 4)))
 	result.set_stylebox("disabled", "DangerButton", surface(SURFACE, BORDER_SUBTLE, RADIUS_SM, Vector2(10, 4)))
 
 	# --- MenuButton & OptionButton ---
@@ -315,7 +348,7 @@ static func workspace() -> Theme:
 	result.set_color("font_disabled_color", "MenuButton", DISABLED)
 	result.set_stylebox("normal", "MenuButton", surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(8, 4)))
 	result.set_stylebox("hover", "MenuButton", surface(SURFACE_HOVER, BORDER_SUBTLE, RADIUS_SM, Vector2(8, 4)))
-	result.set_stylebox("pressed", "MenuButton", surface(SURFACE_HOVER, ACCENT, RADIUS_SM, Vector2(8, 4)))
+	result.set_stylebox("pressed", "MenuButton", surface(ACCENT_BG, ACCENT, RADIUS_SM, Vector2(8, 4)))
 	result.set_stylebox("disabled", "MenuButton", surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(8, 4)))
 	result.set_stylebox("focus", "MenuButton", surface(Color(0, 0, 0, 0), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.65), RADIUS_SM, Vector2.ZERO))
 
@@ -324,9 +357,9 @@ static func workspace() -> Theme:
 	result.set_color("font_pressed_color", "OptionButton", ACCENT_GLOW)
 	result.set_color("font_disabled_color", "OptionButton", MUTED)
 	result.set_constant("arrow_margin", "OptionButton", 8)
-	result.set_stylebox("normal", "OptionButton", surface(INPUT_BG, NODE_EDGE, RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("normal", "OptionButton", surface(INPUT_BG, BORDER_SUBTLE, RADIUS_SM, Vector2(10, 4)))
 	result.set_stylebox("hover", "OptionButton", surface(SURFACE_ELEVATED, BORDER_STRONG, RADIUS_SM, Vector2(10, 4)))
-	result.set_stylebox("pressed", "OptionButton", surface(SURFACE_HOVER, ACCENT, RADIUS_SM, Vector2(10, 4)))
+	result.set_stylebox("pressed", "OptionButton", surface(ACCENT_BG, ACCENT, RADIUS_SM, Vector2(10, 4)))
 	result.set_stylebox("disabled", "OptionButton", surface(BG, BORDER_SUBTLE, RADIUS_SM, Vector2(10, 4)))
 	result.set_stylebox("focus", "OptionButton", surface(Color(0, 0, 0, 0), ACCENT, RADIUS_SM, Vector2.ZERO))
 
@@ -337,11 +370,26 @@ static func workspace() -> Theme:
 		result.set_color("font_pressed_color", toggle_type, TEXT)
 		result.set_color("font_hover_pressed_color", toggle_type, Color("ffffff"))
 		result.set_color("font_disabled_color", toggle_type, DISABLED)
+		result.set_constant("h_separation", toggle_type, 6)
 		result.set_stylebox("normal", toggle_type, surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(4, 3)))
 		result.set_stylebox("hover", toggle_type, surface(Color(1, 1, 1, 0.04), Color(0, 0, 0, 0), RADIUS_SM, Vector2(4, 3)))
 		result.set_stylebox("pressed", toggle_type, surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(4, 3)))
 		result.set_stylebox("hover_pressed", toggle_type, surface(Color(1, 1, 1, 0.05), Color(0, 0, 0, 0), RADIUS_SM, Vector2(4, 3)))
+		result.set_stylebox("disabled", toggle_type, surface(Color(0, 0, 0, 0), Color(0, 0, 0, 0), RADIUS_SM, Vector2(4, 3)))
 		result.set_stylebox("focus", toggle_type, surface(Color(0, 0, 0, 0), Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.55), RADIUS_SM, Vector2.ZERO))
+
+	var toggle_on := _toggle_switch_icon(true, false)
+	var toggle_off := _toggle_switch_icon(false, false)
+	var toggle_on_dis := _toggle_switch_icon(true, true)
+	var toggle_off_dis := _toggle_switch_icon(false, true)
+	result.set_icon("checked", "CheckButton", toggle_on)
+	result.set_icon("unchecked", "CheckButton", toggle_off)
+	result.set_icon("checked_disabled", "CheckButton", toggle_on_dis)
+	result.set_icon("unchecked_disabled", "CheckButton", toggle_off_dis)
+	result.set_icon("checked_mirrored", "CheckButton", toggle_on)
+	result.set_icon("unchecked_mirrored", "CheckButton", toggle_off)
+	result.set_icon("checked_disabled_mirrored", "CheckButton", toggle_on_dis)
+	result.set_icon("unchecked_disabled_mirrored", "CheckButton", toggle_off_dis)
 
 	# --- Text Inputs: LineEdit, TextEdit, SpinBox ---
 	var input_normal := input_surface(false)
@@ -385,8 +433,8 @@ static func workspace() -> Theme:
 	result.set_constant("h_separation", "PopupMenu", 8)
 	result.set_constant("item_start_padding", "PopupMenu", 8)
 	result.set_constant("item_end_padding", "PopupMenu", 10)
-	result.set_stylebox("panel", "PopupMenu", elevated_popup_surface(SURFACE_ELEVATED, NODE_EDGE, RADIUS_MD, Vector2(6, 6)))
-	result.set_stylebox("hover", "PopupMenu", surface(ACCENT_SOFT, Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.35), RADIUS_SM, Vector2(6, 4)))
+	result.set_stylebox("panel", "PopupMenu", elevated_popup_surface(SURFACE_ELEVATED, BORDER_STRONG, RADIUS_MD, Vector2(6, 6)))
+	result.set_stylebox("hover", "PopupMenu", surface(ACCENT_BG, Color(ACCENT.r, ACCENT.g, ACCENT.b, 0.45), RADIUS_SM, Vector2(6, 4)))
 	var popup_sep := StyleBoxLine.new()
 	popup_sep.color = BORDER_SUBTLE
 	popup_sep.thickness = 1
@@ -397,14 +445,14 @@ static func workspace() -> Theme:
 	result.set_stylebox("labeled_separator_right", "PopupMenu", popup_sep)
 
 	# --- TooltipPanel & TooltipLabel ---
-	result.set_stylebox("panel", "TooltipPanel", elevated_popup_surface(SURFACE_ELEVATED, NODE_EDGE, RADIUS_MD, Vector2(10, 6)))
+	result.set_stylebox("panel", "TooltipPanel", elevated_popup_surface(SURFACE_ELEVATED, BORDER_STRONG, RADIUS_MD, Vector2(10, 6)))
 	result.set_color("font_color", "TooltipLabel", TEXT)
 	result.set_color("font_shadow_color", "TooltipLabel", Color(0, 0, 0, 0))
 	result.set_font_size("font_size", "TooltipLabel", 12)
 
 	# --- GraphEdit ---
-	result.set_stylebox("panel", "GraphEdit", flat_surface(BG))
-	result.set_stylebox("panel_focus", "GraphEdit", flat_surface(BG))
+	result.set_stylebox("panel", "GraphEdit", flat_surface(BG_DEEP))
+	result.set_stylebox("panel_focus", "GraphEdit", flat_surface(BG_DEEP))
 	result.set_color("grid_major", "GraphEdit", GRID)
 	result.set_color("grid_minor", "GraphEdit", GRID_MINOR)
 	result.set_color("selection_fill", "GraphEdit", ACCENT_SOFT)
@@ -418,7 +466,7 @@ static func workspace() -> Theme:
 	# --- TabContainer & TabBar (inner panels such as EntityMonitor) ---
 	var inner_tab_selected := StyleBoxFlat.new()
 	inner_tab_selected.bg_color = SURFACE
-	inner_tab_selected.border_color = ACCENT
+	inner_tab_selected.border_color = ACCENT_FILL
 	inner_tab_selected.border_width_top = 2
 	inner_tab_selected.border_width_left = 0
 	inner_tab_selected.border_width_right = 0
@@ -491,8 +539,8 @@ static func workspace() -> Theme:
 
 	# --- ProgressBar ---
 	result.set_color("font_color", "ProgressBar", TEXT)
-	result.set_stylebox("background", "ProgressBar", surface(BG_DEEP, BORDER_SUBTLE, RADIUS_MD, Vector2.ZERO))
-	result.set_stylebox("fill", "ProgressBar", surface(ACCENT, Color.TRANSPARENT, RADIUS_MD, Vector2.ZERO))
+	result.set_stylebox("background", "ProgressBar", surface(INPUT_BG, BORDER_SUBTLE, RADIUS_SM, Vector2.ZERO))
+	result.set_stylebox("fill", "ProgressBar", surface(ACCENT, Color.TRANSPARENT, RADIUS_SM, Vector2.ZERO))
 
 	# --- ScrollContainer & Slim Modern ScrollBars ---
 	result.set_stylebox("panel", "ScrollContainer", surface(BG, Color.TRANSPARENT, 0, Vector2.ZERO))
@@ -500,9 +548,9 @@ static func workspace() -> Theme:
 		var track := surface(Color(0, 0, 0, 0), Color.TRANSPARENT, RADIUS_SM, Vector2(3, 3))
 		result.set_stylebox("scroll", bar_type, track)
 		result.set_stylebox("scroll_focus", bar_type, track)
-		result.set_stylebox("grabber", bar_type, surface(Color("3a3a3a"), Color.TRANSPARENT, RADIUS_SM, Vector2(3, 3)))
-		result.set_stylebox("grabber_highlight", bar_type, surface(Color("4a4a4a"), Color.TRANSPARENT, RADIUS_SM, Vector2(3, 3)))
-		result.set_stylebox("grabber_pressed", bar_type, surface(ACCENT, Color.TRANSPARENT, RADIUS_SM, Vector2(3, 3)))
+		result.set_stylebox("grabber", bar_type, surface(Color("343840"), Color.TRANSPARENT, RADIUS_SM, Vector2(3, 3)))
+		result.set_stylebox("grabber_highlight", bar_type, surface(Color("464b56"), Color.TRANSPARENT, RADIUS_SM, Vector2(3, 3)))
+		result.set_stylebox("grabber_pressed", bar_type, surface(ACCENT_FILL, Color.TRANSPARENT, RADIUS_SM, Vector2(3, 3)))
 
 	# --- Separators ---
 	var v_sep := StyleBoxLine.new()
@@ -517,7 +565,7 @@ static func workspace() -> Theme:
 	h_sep.thickness = 1
 	h_sep.vertical = false
 	result.set_stylebox("separator", "HSeparator", h_sep)
-	result.set_constant("separation", "HSeparator", 8)
+	result.set_constant("separation", "HSeparator", 6)
 
 	# --- SplitContainers (slim gutters) ---
 	var split_bg := flat_surface(BG_DEEP)
@@ -577,21 +625,106 @@ static func pill_surface(background: Color = SURFACE_ELEVATED, border: Color = B
 static func input_surface(focused: bool = false, padding: Vector2 = Vector2(10, 4)) -> StyleBoxFlat:
 	if focused:
 		return surface(INPUT_BG, ACCENT, RADIUS_SM, padding)
-	return surface(INPUT_BG, NODE_EDGE, RADIUS_SM, padding)
+	return surface(INPUT_BG, BORDER_SUBTLE, RADIUS_SM, padding)
 
 
 static func flat_surface(background: Color = BG, padding: Vector2 = Vector2.ZERO) -> StyleBoxFlat:
 	return surface(background, Color.TRANSPARENT, 0, padding)
 
 
-static func elevated_popup_surface(background: Color = SURFACE_ELEVATED, border: Color = NODE_EDGE, radius: int = RADIUS_MD, padding: Vector2 = Vector2(6, 6)) -> StyleBoxFlat:
+static func elevated_popup_surface(background: Color = SURFACE_ELEVATED, border: Color = BORDER_STRONG, radius: int = RADIUS_MD, padding: Vector2 = Vector2(6, 6)) -> StyleBoxFlat:
 	return surface(background, border, radius, padding, 1, 12)
+
+
+static func recessed_list_surface(radius: int = RADIUS_MD, pad: Vector2 = Vector2.ZERO) -> StyleBoxFlat:
+	return surface(INPUT_BG, BORDER_SUBTLE, radius, pad, 1)
+
+
+static func tonal_footer_surface(pad: Vector2 = Vector2(12, 10)) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("1b1d21")
+	style.border_color = BORDER_SUBTLE
+	style.border_width_top = 1
+	style.border_width_left = 0
+	style.border_width_right = 0
+	style.border_width_bottom = 0
+	style.corner_radius_top_left = 0
+	style.corner_radius_top_right = 0
+	style.corner_radius_bottom_left = RADIUS_MD
+	style.corner_radius_bottom_right = RADIUS_MD
+	style.content_margin_left = pad.x
+	style.content_margin_right = pad.x
+	style.content_margin_top = pad.y
+	style.content_margin_bottom = pad.y
+	return style
+
+
+static func soft_pill_surface(bg: Color, border: Color = Color.TRANSPARENT, pad: Vector2 = Vector2(8, 2)) -> StyleBoxFlat:
+	return surface(bg, border, RADIUS_SM, pad, 1)
+
+
+static func keycap_surface(conflict: bool = false) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = WARNING_SOFT if conflict else SURFACE_ELEVATED
+	style.border_color = WARNING if conflict else BORDER_STRONG
+	style.border_width_left = 1
+	style.border_width_right = 1
+	style.border_width_top = 1
+	style.border_width_bottom = 2
+	style.set_corner_radius_all(RADIUS_SM)
+	style.content_margin_left = 8
+	style.content_margin_right = 8
+	style.content_margin_top = 3
+	style.content_margin_bottom = 3
+	return style
+
+
+static func _toggle_switch_icon(checked: bool, disabled: bool) -> Texture2D:
+	var key := "%s_%s" % [str(checked), str(disabled)]
+	if _toggle_icons.has(key):
+		return _toggle_icons[key]
+	var w := 30
+	var h := 16
+	var image := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0, 0, 0, 0))
+	var track_bg := ACCENT_FILL if checked else Color("2c2f36")
+	var track_border := ACCENT if checked else Color("3b3f48")
+	var thumb_col := Color("ecedf0") if checked else Color("9ba1ae")
+	if disabled:
+		track_bg = Color("24262b")
+		track_border = Color("2c2f36")
+		thumb_col = Color("5c6270")
+	var r := 7.0
+	var cy := 7.5
+	var left_cx := 7.5
+	var right_cx := float(w) - 8.5
+	var thumb_cx := right_cx if checked else left_cx
+	var thumb_r := 5.0
+	for y in range(h):
+		for x in range(w):
+			var px := float(x) + 0.5
+			var py := float(y) + 0.5
+			var clamped_x := clampf(px, left_cx, right_cx)
+			var dist_track := Vector2(px - clamped_x, py - cy).length()
+			var dist_thumb := Vector2(px - thumb_cx, py - cy).length()
+			if dist_thumb <= thumb_r:
+				var alpha := clampf((thumb_r - dist_thumb) * 1.6, 0.0, 1.0)
+				var base := track_bg.lerp(thumb_col, alpha)
+				image.set_pixel(x, y, base)
+			elif dist_track <= r:
+				var edge_a := clampf((r - dist_track) * 1.5, 0.0, 1.0)
+				var col := track_border if dist_track > r - 1.1 else track_bg
+				col.a *= edge_a
+				image.set_pixel(x, y, col)
+	var tex := ImageTexture.create_from_image(image)
+	_toggle_icons[key] = tex
+	return tex
 
 
 static func _v_divider_icon() -> Texture2D:
 	var image := Image.create(32, 4, false, Image.FORMAT_RGBA8)
 	image.fill(Color(0, 0, 0, 0))
-	var pill := Color("3a3a3a")
+	var pill := BORDER_STRONG
 	for x in range(6, 26):
 		image.set_pixel(x, 1, pill)
 		image.set_pixel(x, 2, pill)
@@ -601,7 +734,7 @@ static func _v_divider_icon() -> Texture2D:
 static func _h_divider_icon() -> Texture2D:
 	var image := Image.create(4, 32, false, Image.FORMAT_RGBA8)
 	image.fill(Color(0, 0, 0, 0))
-	var pill := Color("3a3a3a")
+	var pill := BORDER_STRONG
 	for y in range(6, 26):
 		image.set_pixel(1, y, pill)
 		image.set_pixel(2, y, pill)

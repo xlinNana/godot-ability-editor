@@ -5,12 +5,16 @@ extends HBoxContainer
 const Catalog = preload("res://addons/ability_editor/editor/animation_catalog.gd")
 const State = preload("res://addons/ability_editor/resources/state.gd")
 const ActionClip = preload("res://addons/ability_editor/resources/action_clip.gd")
+const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
 
 signal selected(animation_name: StringName)
 
 var profile_provider: Callable
 ## The configured State or ActionClip; kept under the existing public field name.
 var clip: Resource
+var compact_toolbar_mode: bool = false
+var inspector_mode: bool = false
+var _label: Label
 var _choices: OptionButton
 ## Choice indexes map to valid animation names. Missing/unbound placeholders
 ## are disabled rows outside this array and can never write an invalid value.
@@ -24,9 +28,9 @@ var _key: Array = []
 
 func _ready() -> void:
 	auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	var label := Label.new()
-	label.text = "绑定动画"
-	add_child(label)
+	_label = Label.new()
+	_label.text = "绑定动画"
+	add_child(_label)
 	_choices = OptionButton.new()
 	_choices.name = "AnimationChoices"
 	_choices.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -39,10 +43,70 @@ func _ready() -> void:
 	_refresh_button = Button.new()
 	_refresh_button.name = "RefreshAnimations"
 	_refresh_button.text = "刷新"
+	_refresh_button.focus_mode = Control.FOCUS_NONE
 	_refresh_button.tooltip_text = "重新读取对象配置中的动画源场景和动画库，不修改绑定。"
 	_refresh_button.pressed.connect(refresh.bind(true, true))
 	add_child(_refresh_button)
+	_apply_display_mode()
 	refresh()
+
+
+func set_compact_toolbar_mode(enabled: bool) -> void:
+	compact_toolbar_mode = enabled
+	if enabled:
+		inspector_mode = false
+	_apply_display_mode()
+
+
+func set_inspector_mode(enabled: bool) -> void:
+	inspector_mode = enabled
+	if enabled:
+		compact_toolbar_mode = false
+	_apply_display_mode()
+
+
+func open_popup() -> bool:
+	refresh(false, true)
+	if not is_instance_valid(_choices) or _choices.disabled or _choices.item_count <= 0:
+		return false
+	if not is_visible_in_tree():
+		return false
+	_choices.show_popup()
+	return true
+
+
+func _apply_display_mode() -> void:
+	var compact_icon_mode := compact_toolbar_mode or inspector_mode
+	add_theme_constant_override("separation", 6 if inspector_mode else (4 if compact_toolbar_mode else 6))
+	if is_instance_valid(_label):
+		_label.visible = not compact_icon_mode
+	if is_instance_valid(_choices):
+		if inspector_mode:
+			_choices.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_choices.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			_choices.custom_minimum_size = Vector2(0, 26)
+		elif compact_toolbar_mode:
+			_choices.size_flags_horizontal = Control.SIZE_FILL
+			_choices.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			_choices.custom_minimum_size = Vector2(138, 26)
+		else:
+			_choices.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_choices.size_flags_vertical = Control.SIZE_FILL
+			_choices.custom_minimum_size = Vector2(120, 0)
+	if is_instance_valid(_refresh_button):
+		if compact_icon_mode:
+			_refresh_button.text = ""
+			_refresh_button.icon = IconLibrary.texture(&"refresh", 13)
+			_refresh_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			_refresh_button.custom_minimum_size = Vector2(26, 26)
+			_refresh_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			_refresh_button.theme_type_variation = "ToolbarButton"
+		else:
+			_refresh_button.text = "刷新"
+			_refresh_button.icon = null
+			_refresh_button.custom_minimum_size = Vector2.ZERO
+			_refresh_button.size_flags_vertical = Control.SIZE_FILL
+			_refresh_button.theme_type_variation = ""
 
 
 func configure(profile: Resource, value: Resource) -> void:

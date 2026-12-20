@@ -156,8 +156,8 @@ class _DockTabPill extends Control:
 			style.border_width_bottom = 0
 			draw_style_box(style, rect)
 
-			var accent := WorkspaceTheme.ACCENT if is_pane_focused else Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.45)
-			draw_rect(Rect2(Vector2(2.0, 0.0), Vector2(maxf(0.0, size.x - 4.0), 2.0)), accent, true)
+			var accent := WorkspaceTheme.ACCENT_FILL if is_pane_focused else Color(WorkspaceTheme.ACCENT_FILL.r, WorkspaceTheme.ACCENT_FILL.g, WorkspaceTheme.ACCENT_FILL.b, 0.45)
+			draw_rect(Rect2(Vector2(1.0, 0.0), Vector2(maxf(0.0, size.x - 2.0), 2.0)), accent, true)
 		elif _hovered:
 			var hover_rect := Rect2(Vector2(1.0, 3.0), Vector2(maxf(0.0, size.x - 2.0), maxf(0.0, size.y - 6.0)))
 			var hover_style := WorkspaceTheme.surface(Color(1.0, 1.0, 1.0, 0.04), Color.TRANSPARENT, WorkspaceTheme.RADIUS_SM, Vector2.ZERO)

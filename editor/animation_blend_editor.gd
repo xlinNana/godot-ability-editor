@@ -22,9 +22,14 @@ const Preview = preload("res://addons/ability_editor/editor/animation_preview.gd
 const Canvas = preload("res://addons/ability_editor/editor/blend_space_canvas.gd")
 const PrefabBinding = preload("res://addons/ability_editor/editor/prefab_binding.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
+const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
 
 const VIEW_LIST := &"list"
 const VIEW_MATRIX := &"matrix"
+const DURATION_PRESETS := [0.05, 0.10, 0.15, 0.25]
+
+const _FOLDER_SVG := '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/></svg>'
+const _TRASH_SVG := '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8L11 4.5" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 
 var panel: AnimationBlendEditorPanel
 
@@ -47,7 +52,7 @@ class _CurvePreviewPad extends Control:
 			queue_redraw()
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(96, 36)
+		custom_minimum_size = Vector2(128, 64)
 		size_flags_vertical = Control.SIZE_SHRINK_CENTER
 
 	func _exit_tree() -> void:
@@ -58,17 +63,16 @@ class _CurvePreviewPad extends Control:
 		var rect := Rect2(Vector2.ZERO, size)
 		draw_rect(rect, WorkspaceTheme.INPUT_BG, true)
 		draw_rect(rect, WorkspaceTheme.BORDER_SUBTLE, false, 1.0)
-		var pad := 4.0
+		var pad := 6.0
 		var inner := rect.grow(-pad)
 		if inner.size.x <= 2.0 or inner.size.y <= 2.0:
 			return
-		# Midline grid
 		var mid_y := inner.position.y + inner.size.y * 0.5
 		var mid_x := inner.position.x + inner.size.x * 0.5
 		draw_line(Vector2(inner.position.x, mid_y), Vector2(inner.end.x, mid_y), WorkspaceTheme.GRID, 1.0)
 		draw_line(Vector2(mid_x, inner.position.y), Vector2(mid_x, inner.end.y), WorkspaceTheme.GRID, 1.0)
 		var pts := PackedVector2Array()
-		var steps := 24
+		var steps := 28
 		for i in range(steps + 1):
 			var t := float(i) / float(steps)
 			var y_val := Rule.evaluate_curve(t, Rule.BlendCurve.CUSTOM, curve)
@@ -79,16 +83,70 @@ class _CurvePreviewPad extends Control:
 			draw_polyline(pts, WorkspaceTheme.ACCENT_GLOW, 2.0, true)
 
 
-class _CustomCurveWidget extends HBoxContainer:
-	## Reusable inline widget for viewing, presetting, and editing a Curve resource.
+class _CurveThumbButton extends Button:
+	## Tiny 28x24 custom-drawn curve thumbnail button for the bottom segmented curve bar.
+	var curve_mode: int = Rule.BlendCurve.LINEAR
+	var custom_curve: Curve = null
+	var is_active: bool = false:
+		set(value):
+			if is_active == value:
+				return
+			is_active = value
+			_apply_visual()
+			queue_redraw()
+
+	func _init(mode: int = Rule.BlendCurve.LINEAR, tip: String = "") -> void:
+		curve_mode = mode
+		tooltip_text = tip
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(28, 24)
+		_apply_visual()
+
+	func _apply_visual() -> void:
+		if is_active:
+			add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT, 3, Vector2.ZERO))
+			add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT_GLOW, 3, Vector2.ZERO))
+			add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL, WorkspaceTheme.ACCENT_GLOW, 3, Vector2.ZERO))
+		else:
+			add_theme_stylebox_override("normal", WorkspaceTheme.surface(Color.TRANSPARENT, Color.TRANSPARENT, 3, Vector2.ZERO, 0))
+			add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.BORDER_SUBTLE, 3, Vector2.ZERO))
+			add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT, 3, Vector2.ZERO))
+		add_theme_stylebox_override("disabled", WorkspaceTheme.surface(Color.TRANSPARENT, Color.TRANSPARENT, 3, Vector2.ZERO, 0))
+
+	func _draw() -> void:
+		var inner := Rect2(Vector2(6.0, 5.0), Vector2(size.x - 12.0, size.y - 10.0))
+		if inner.size.x <= 2.0 or inner.size.y <= 2.0:
+			return
+		var col := WorkspaceTheme.ACCENT_GLOW if is_active else (WorkspaceTheme.DISABLED if disabled else WorkspaceTheme.TEXT_SECONDARY)
+		var pts := PackedVector2Array()
+		var steps := 14
+		for i in range(steps + 1):
+			var t := float(i) / float(steps)
+			var y_val := 0.0
+			if curve_mode == Rule.BlendCurve.CUSTOM and custom_curve == null:
+				# Expressive S-with-inflection glyph when no custom curve sampled yet
+				y_val = clampf(t + 0.22 * sin(t * TAU), 0.0, 1.0)
+			else:
+				y_val = Rule.evaluate_curve(t, curve_mode, custom_curve)
+			pts.append(Vector2(inner.position.x + t * inner.size.x, inner.end.y - clampf(y_val, 0.0, 1.0) * inner.size.y))
+		if pts.size() >= 2:
+			draw_polyline(pts, col, 1.6, true)
+		if curve_mode == Rule.BlendCurve.CUSTOM:
+			# Subtle bezier control-point dots to distinguish Custom from built-ins
+			draw_circle(Vector2(inner.position.x + inner.size.x * 0.28, inner.position.y + inner.size.y * 0.30), 1.6, col)
+			draw_circle(Vector2(inner.position.x + inner.size.x * 0.72, inner.position.y + inner.size.y * 0.70), 1.6, col)
+
+
+class _CustomCurveWidget extends VBoxContainer:
+	## Compact widget inside the Custom Curve popup for previewing, presetting, and inspecting a Curve.
 	signal curve_modified(curve: Curve)
 
 	static func make_default_curve() -> Curve:
 		var curve := Curve.new()
 		curve.min_value = 0.0
 		curve.max_value = 1.0
-		curve.add_point(Vector2(0.0, 0.0), 0.0, 0.0)
-		curve.add_point(Vector2(1.0, 1.0), 0.0, 0.0)
+		curve.add_point(Vector2(0.0, 0.0), 0.0, 1.0)
+		curve.add_point(Vector2(1.0, 1.0), 1.0, 0.0)
 		curve.bake()
 		return curve
 
@@ -114,8 +172,8 @@ class _CustomCurveWidget extends HBoxContainer:
 				curve.add_point(Vector2(0.65, 0.22))
 				curve.add_point(Vector2(1.0, 1.0), 2.8, 0.0)
 			_:
-				curve.add_point(Vector2(0.0, 0.0), 0.0, 0.0)
-				curve.add_point(Vector2(1.0, 1.0), 0.0, 0.0)
+				curve.add_point(Vector2(0.0, 0.0), 0.0, 1.0)
+				curve.add_point(Vector2(1.0, 1.0), 1.0, 0.0)
 		curve.bake()
 
 	var _pad: _CurvePreviewPad
@@ -126,23 +184,28 @@ class _CustomCurveWidget extends HBoxContainer:
 	var _syncing: bool = false
 
 	func _init() -> void:
-		add_theme_constant_override("separation", 6)
+		add_theme_constant_override("separation", 8)
 		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 		_pad = _CurvePreviewPad.new()
+		_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		add_child(_pad)
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		add_child(row)
 
 		_preset = OptionButton.new()
 		_preset.name = "CurvePresetChoice"
 		_preset.focus_mode = Control.FOCUS_NONE
-		_preset.custom_minimum_size = Vector2(96, 26)
+		_preset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_preset.add_item("预设: 线性", 0)
 		_preset.add_item("预设: 平滑S", 1)
 		_preset.add_item("预设: 快速切入", 2)
 		_preset.add_item("预设: 延迟蓄力", 3)
 		_preset.tooltip_text = "快速应用内置曲线形状到自定义 Curve"
 		_preset.item_selected.connect(_on_preset_selected)
-		add_child(_preset)
+		row.add_child(_preset)
 
 		_edit_btn = Button.new()
 		_edit_btn.name = "EditCustomCurveButton"
@@ -151,7 +214,7 @@ class _CustomCurveWidget extends HBoxContainer:
 		_edit_btn.theme_type_variation = "ToolbarButton"
 		_edit_btn.tooltip_text = "在 Godot 检视器中精细编辑自定义曲线控制点"
 		_edit_btn.pressed.connect(_on_edit_pressed)
-		add_child(_edit_btn)
+		row.add_child(_edit_btn)
 
 	func _exit_tree() -> void:
 		_disconnect_curve()
@@ -217,18 +280,27 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 	signal dirty_changed(dirty: bool)
 
 	var external_shortcut_routing: bool = false
+	static var _folder_icon_tex: Texture2D
+	static var _trash_icon_tex: Texture2D
 
-	# Discovered / selectable target entries.
-	# Each entry: {
-	#   "kind": &"global" | &"prefab" | &"file",
-	#   "label": String,
-	#   "scene_path": String,
-	#   "node_path": NodePath,
-	#   "config_path": String,
-	#   "visual_profile": PXVisualProfile,
-	#   "fsm": PXFsmDefinition,
-	#   "display_name": String,
-	# }
+	static func _svg_icon(svg: String, size_px: int = 14) -> Texture2D:
+		var img := Image.new()
+		if img.load_svg_from_string(svg, float(size_px) * 2.0 / 16.0) != OK:
+			return null
+		var tex := ImageTexture.create_from_image(img)
+		tex.set_size_override(Vector2i(size_px, size_px))
+		return tex
+
+	static func _get_folder_icon() -> Texture2D:
+		if _folder_icon_tex == null:
+			_folder_icon_tex = _svg_icon(_FOLDER_SVG, 14)
+		return _folder_icon_tex
+
+	static func _get_trash_icon() -> Texture2D:
+		if _trash_icon_tex == null:
+			_trash_icon_tex = _svg_icon(_TRASH_SVG, 14)
+		return _trash_icon_tex
+
 	var _targets: Array[Dictionary] = []
 	var _selected_target_index: int = 0
 	var _current_target: Dictionary = {}
@@ -241,8 +313,8 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 	# Active character & animation key catalog
 	var _character_animations: PackedStringArray = PackedStringArray()
-	var _blend_spaces_by_key: Dictionary = {} # StringName -> { "blend_space": PXBlendSpace2D, "clip": PXActionClip }
-	var _all_keys: PackedStringArray = PackedStringArray() # excludes "" wildcard
+	var _blend_spaces_by_key: Dictionary = {}
+	var _all_keys: PackedStringArray = PackedStringArray()
 
 	# Rule list & Matrix selection
 	var _selected_rule_index: int = -1
@@ -279,13 +351,13 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 	var _syncing_ui: bool = false
 	var _last_handled_event_id: int = 0
 
+	var _save_btn: Button
 	var _target_option: OptionButton
 	var _open_file_btn: Button
 	var _list_mode_btn: Button
 	var _matrix_mode_btn: Button
-	var _search_edit: LineEdit
-	var _save_btn: Button
-	var _refresh_anim_btn: Button
+	var _default_summary_btn: Button
+	var _default_popup: PopupPanel
 	var _reload_btn: Button
 
 	var _unbound_banner: PanelContainer
@@ -293,7 +365,8 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 	var _create_bind_btn: Button
 	var _bind_existing_btn: Button
 
-	var _default_bar: PanelContainer
+	# Fallback popup controls (no permanent 2nd toolbar row!)
+	var _default_bar: VBoxContainer
 	var _default_override_check: CheckBox
 	var _default_seconds_spin: SpinBox
 	var _default_curve_option: OptionButton
@@ -301,62 +374,62 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 	var _default_hint_label: Label
 
 	var _main_split: HSplitContainer
+	var _search_edit: LineEdit
+	var _add_rule_menu_btn: MenuButton
+	var _delete_rule_btn: Button
+	var _rule_duplicate_panel: PanelContainer
+	var _rule_duplicate_label: Label
 	var _list_view_root: VBoxContainer
 	var _matrix_view_root: VBoxContainer
 
-	# List view controls
-	var _add_exact_btn: Button
-	var _add_any_to_btn: Button
-	var _add_from_any_btn: Button
-	var _delete_rule_btn: Button
+	# Rule list & Matrix views (full height on left!)
 	var _rule_tree: Tree
-	var _rule_editor_card: PanelContainer
-	var _rule_duplicate_panel: PanelContainer
-	var _rule_duplicate_label: Label
-	var _rule_from_option: OptionButton
-	var _rule_from_edit: LineEdit
-	var _rule_to_option: OptionButton
-	var _rule_to_edit: LineEdit
-	var _rule_seconds_spin: SpinBox
-	var _rule_curve_option: OptionButton
-	var _rule_custom_curve: _CustomCurveWidget
-	var _rule_editor_keys: Array[StringName] = []
-
-	# Matrix view controls
 	var _matrix_scroll: ScrollContainer
 	var _matrix_grid: GridContainer
 	var _matrix_empty_label: Label
-	var _cell_bar: PanelContainer
-	var _cell_title_label: Label
-	var _cell_source_label: Label
-	var _cell_seconds_spin: SpinBox
-	var _cell_curve_option: OptionButton
-	var _cell_custom_curve: _CustomCurveWidget
+
+	# Unified Right Workbench controls (header pills + spacious 3D stage + 2-row bottom controls)
+	var _rule_from_edit: LineEdit
+	var _rule_from_menu: MenuButton
+	var _rule_to_edit: LineEdit
+	var _rule_to_menu: MenuButton
+	var _rule_editor_keys: Array[StringName] = []
+	var _preview_type_badge: PanelContainer
+	var _preview_type_label: Label
 	var _cell_create_btn: Button
 	var _cell_delete_btn: Button
 
-	# Preview pane controls
 	var _preview_char_row: HBoxContainer
 	var _preview_char_option: OptionButton
 	var _preview_sample_row: HBoxContainer
 	var _preview_sample_from_option: OptionButton
 	var _preview_sample_to_option: OptionButton
 	var _preview_sample_keys: Array[StringName] = []
-	var _preview_resolved_label: Label
 	var _preview_viewport_host: PanelContainer
 	var _preview_unavailable_label: Label
-	var _preview_play_btn: Button
-	var _preview_loop_check: CheckBox
-	var _preview_scrubber: HSlider
-	var _preview_progress_bar: ProgressBar
-	var _preview_progress_label: Label
-	var _preview_source_frame_slider: HSlider
-	var _preview_source_frame_value: Label
 	var _preview_coord_row: HBoxContainer
 	var _preview_source_canvas: Control
 	var _preview_target_canvas: Control
 
+	# Bottom Row 1: Single playback slider + inline 切入帧
+	var _preview_play_btn: Button
+	var _preview_loop_btn: Button
+	var _preview_scrubber: HSlider
+	var _preview_progress_label: Label
+	var _preview_source_frame_spin: SpinBox
+
+	# Bottom Row 2: Unified Duration + Presets + 5 Tiny Curve Thumbnail Strip + Custom Popup
+	var _rule_seconds_spin: SpinBox
+	var _duration_preset_btns: Array[Button] = []
+	var _curve_thumb_btns: Dictionary = {} # BlendCurve int -> _CurveThumbButton
+	var _rule_curve_option: OptionButton # hidden synced option preserved for API/smoke-test compatibility
+	var _custom_curve_popup: PopupPanel
+	var _rule_custom_curve: _CustomCurveWidget
+
+	# Bottom Status Bar
+	var _status_dot: Label
 	var _status_label: Label
+	var _path_label: Label
 
 	# File dialogs (created lazily in Editor mode)
 	var _open_config_dialog: FileDialog
@@ -405,58 +478,65 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 		_build_toolbar(shell)
 		_build_unbound_banner(shell)
-		_build_default_bar(shell)
-
-		var body_margin := MarginContainer.new()
-		body_margin.name = "BlendEditorBodyMargin"
-		body_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		body_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		for side in ["left", "top", "right", "bottom"]:
-			body_margin.add_theme_constant_override("margin_" + side, 8)
-		shell.add_child(body_margin)
-
-		var body_vbox := VBoxContainer.new()
-		body_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		body_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		body_vbox.add_theme_constant_override("separation", 6)
-		body_margin.add_child(body_vbox)
+		_build_default_popup()
 
 		_main_split = HSplitContainer.new()
 		_main_split.name = "BlendEditorMainSplit"
 		_main_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_main_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		_main_split.add_theme_constant_override("separation", 6)
-		body_vbox.add_child(_main_split)
+		_main_split.add_theme_constant_override("separation", 1)
+		shell.add_child(_main_split)
 
-		var left_stack := VBoxContainer.new()
-		left_stack.name = "BlendEditorLeftPane"
-		left_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		left_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		left_stack.size_flags_stretch_ratio = 1.65
-		left_stack.custom_minimum_size = Vector2(440, 260)
-		left_stack.add_theme_constant_override("separation", 6)
-		_main_split.add_child(left_stack)
-
-		_build_list_view(left_stack)
-		_build_matrix_view(left_stack)
+		_build_left_pane(_main_split)
 		_build_preview_pane(_main_split)
 
+		# Hidden synced OptionButton preserved for smoke-test/script compatibility
+		_rule_curve_option = _make_curve_option("RuleBlendCurveOption")
+		_rule_curve_option.visible = false
+		_rule_curve_option.item_selected.connect(_on_rule_curve_selected)
+		shell.add_child(_rule_curve_option)
+
+		# Slim Bottom Status Strip
 		var status_strip := PanelContainer.new()
 		status_strip.name = "BlendEditorStatusStrip"
-		var status_style := WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 4))
+		var status_style := WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, Vector2(12, 4))
 		status_style.border_width_top = 1
 		status_style.border_width_bottom = 0
 		status_strip.add_theme_stylebox_override("panel", status_style)
 		shell.add_child(status_strip)
 
+		var status_row := HBoxContainer.new()
+		status_row.add_theme_constant_override("separation", 6)
+		status_strip.add_child(status_row)
+
+		_status_dot = Label.new()
+		_status_dot.text = "●"
+		_status_dot.add_theme_font_size_override("font_size", 10)
+		_status_dot.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS)
+		_status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		status_row.add_child(_status_dot)
+
 		_status_label = Label.new()
 		_status_label.name = "BlendEditorStatus"
 		_status_label.theme_type_variation = "TimelineMutedLabel"
+		_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		_status_label.text = "就绪"
-		status_strip.add_child(_status_label)
+		status_row.add_child(_status_label)
+
+		_path_label = Label.new()
+		_path_label.name = "BlendConfigPathLabel"
+		_path_label.add_theme_font_override("font", WorkspaceTheme.mono_font())
+		_path_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_path_label.add_theme_color_override("font_color", WorkspaceTheme.DISABLED)
+		_path_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		status_row.add_child(_path_label)
 
 		_sync_view_mode_ui()
+
+	# -------------------------------------------------------------------------
+	# Single Clean Top Toolbar (No Permanent 2nd Row)
+	# -------------------------------------------------------------------------
 
 	func _build_toolbar(parent: Node) -> void:
 		var strip := PanelContainer.new()
@@ -464,34 +544,44 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		strip.theme_type_variation = "ToolbarStrip"
 		parent.add_child(strip)
 
-		var bar := HFlowContainer.new()
+		var bar := HBoxContainer.new()
 		bar.name = "BlendEditorToolbar"
-		bar.add_theme_constant_override("h_separation", 6)
-		bar.add_theme_constant_override("v_separation", 4)
+		bar.add_theme_constant_override("separation", 6)
 		strip.add_child(bar)
 
-		var target_lbl := Label.new()
-		target_lbl.text = "编辑对象"
-		target_lbl.theme_type_variation = "TimelineMutedLabel"
-		target_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		bar.add_child(target_lbl)
+		_save_btn = Button.new()
+		_save_btn.name = "SaveBlendConfigButton"
+		_save_btn.text = "保存"
+		_save_btn.focus_mode = Control.FOCUS_NONE
+		_save_btn.theme_type_variation = "TimelinePrimaryButton"
+		_save_btn.tooltip_text = "保存当前动画融合配置表 (Ctrl+S)"
+		_save_btn.pressed.connect(save_current)
+		bar.add_child(_save_btn)
+
+		var target_group := HBoxContainer.new()
+		target_group.add_theme_constant_override("separation", 4)
+		bar.add_child(target_group)
 
 		_target_option = OptionButton.new()
 		_target_option.name = "TargetSelector"
 		_target_option.focus_mode = Control.FOCUS_NONE
 		_target_option.clip_text = true
-		_target_option.custom_minimum_size = Vector2(240, 26)
+		_target_option.fit_to_longest_item = false
+		_target_option.custom_minimum_size = Vector2(186, 26)
 		_target_option.tooltip_text = "切换项目全局默认融合表、角色预制体融合表或独立 .tres 文件"
 		_target_option.item_selected.connect(_on_target_selected)
-		bar.add_child(_target_option)
+		target_group.add_child(_target_option)
 
 		_open_file_btn = Button.new()
 		_open_file_btn.name = "OpenBlendConfigFileButton"
-		_open_file_btn.text = "打开 .tres..."
+		_open_file_btn.icon = _get_folder_icon()
+		_open_file_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_open_file_btn.custom_minimum_size = Vector2(28, 26)
 		_open_file_btn.focus_mode = Control.FOCUS_NONE
 		_open_file_btn.theme_type_variation = "ToolbarButton"
+		_open_file_btn.tooltip_text = "打开独立 .tres 动画融合配置表..."
 		_open_file_btn.pressed.connect(_prompt_open_config_file)
-		bar.add_child(_open_file_btn)
+		target_group.add_child(_open_file_btn)
 
 		bar.add_child(_make_vsep())
 
@@ -507,6 +597,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_list_mode_btn.text = "规则列表"
 		_list_mode_btn.toggle_mode = true
 		_list_mode_btn.focus_mode = Control.FOCUS_NONE
+		_list_mode_btn.custom_minimum_size = Vector2(68, 22)
 		_list_mode_btn.pressed.connect(func() -> void: set_view_mode(VIEW_LIST))
 		seg_row.add_child(_list_mode_btn)
 
@@ -515,44 +606,37 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_matrix_mode_btn.text = "N×N 矩阵"
 		_matrix_mode_btn.toggle_mode = true
 		_matrix_mode_btn.focus_mode = Control.FOCUS_NONE
+		_matrix_mode_btn.custom_minimum_size = Vector2(72, 22)
 		_matrix_mode_btn.pressed.connect(func() -> void: set_view_mode(VIEW_MATRIX))
 		seg_row.add_child(_matrix_mode_btn)
 
-		bar.add_child(_make_vsep())
+		var spacer := Control.new()
+		spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bar.add_child(spacer)
 
-		_search_edit = LineEdit.new()
-		_search_edit.name = "BlendSearchEdit"
-		_search_edit.placeholder_text = "过滤动画名 / 规则..."
-		_search_edit.clear_button_enabled = true
-		_search_edit.custom_minimum_size = Vector2(160, 26)
-		_search_edit.text_changed.connect(_on_search_changed)
-		bar.add_child(_search_edit)
-
-		bar.add_child(_make_vsep())
-
-		_save_btn = Button.new()
-		_save_btn.name = "SaveBlendConfigButton"
-		_save_btn.text = "保存"
-		_save_btn.focus_mode = Control.FOCUS_NONE
-		_save_btn.theme_type_variation = "TimelinePrimaryButton"
-		_save_btn.tooltip_text = "保存当前动画融合配置表 (Ctrl+S)"
-		_save_btn.pressed.connect(save_current)
-		bar.add_child(_save_btn)
-
-		_refresh_anim_btn = Button.new()
-		_refresh_anim_btn.name = "RefreshAnimationsButton"
-		_refresh_anim_btn.text = "刷新动画列表"
-		_refresh_anim_btn.focus_mode = Control.FOCUS_NONE
-		_refresh_anim_btn.theme_type_variation = "ToolbarButton"
-		_refresh_anim_btn.pressed.connect(_on_refresh_animations_pressed)
-		bar.add_child(_refresh_anim_btn)
+		_default_summary_btn = Button.new()
+		_default_summary_btn.name = "DefaultFallbackSummaryButton"
+		_default_summary_btn.text = "默认兜底: 0.10s · 平滑 ▾"
+		_default_summary_btn.focus_mode = Control.FOCUS_NONE
+		_default_summary_btn.tooltip_text = "点击编辑当前融合表的默认兜底时长、曲线及全局覆写设置"
+		_default_summary_btn.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_default_summary_btn.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+		_default_summary_btn.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
+		_default_summary_btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+		_default_summary_btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.BORDER_STRONG, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+		_default_summary_btn.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+		_default_summary_btn.pressed.connect(_open_default_popup)
+		bar.add_child(_default_summary_btn)
 
 		_reload_btn = Button.new()
 		_reload_btn.name = "ReloadBlendConfigButton"
-		_reload_btn.text = "重新加载"
+		_reload_btn.icon = IconLibrary.texture(&"refresh", 14)
+		_reload_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_reload_btn.custom_minimum_size = Vector2(28, 26)
 		_reload_btn.focus_mode = Control.FOCUS_NONE
 		_reload_btn.theme_type_variation = "ToolbarButton"
-		_reload_btn.pressed.connect(reload_current)
+		_reload_btn.tooltip_text = "重新加载当前融合表并刷新角色动画目录"
+		_reload_btn.pressed.connect(_on_refresh_and_reload_pressed)
 		bar.add_child(_reload_btn)
 
 	func _build_unbound_banner(parent: Node) -> void:
@@ -560,9 +644,9 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_unbound_banner.name = "UnboundBlendConfigBanner"
 		_unbound_banner.visible = false
 		_unbound_banner.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(
-			Color(WorkspaceTheme.WARNING.r, WorkspaceTheme.WARNING.g, WorkspaceTheme.WARNING.b, 0.14),
-			Color(WorkspaceTheme.WARNING.r, WorkspaceTheme.WARNING.g, WorkspaceTheme.WARNING.b, 0.45),
-			Vector2(12, 8)
+			WorkspaceTheme.WARNING_SOFT,
+			Color(WorkspaceTheme.WARNING.r, WorkspaceTheme.WARNING.g, WorkspaceTheme.WARNING.b, 0.40),
+			Vector2(12, 7)
 		))
 		parent.add_child(_unbound_banner)
 
@@ -593,243 +677,250 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_bind_existing_btn.pressed.connect(_prompt_bind_existing_config)
 		row.add_child(_bind_existing_btn)
 
-	func _build_default_bar(parent: Node) -> void:
-		_default_bar = PanelContainer.new()
+	func _build_default_popup() -> void:
+		_default_popup = PopupPanel.new()
+		_default_popup.name = "BlendTableDefaultPopup"
+		_default_popup.theme = WorkspaceTheme.workspace()
+		_default_popup.add_theme_stylebox_override("panel", WorkspaceTheme.elevated_popup_surface(WorkspaceTheme.DRAWER_BG, WorkspaceTheme.BORDER_STRONG, WorkspaceTheme.RADIUS_MD, Vector2(12, 10)))
+		add_child(_default_popup)
+
+		_default_bar = VBoxContainer.new()
 		_default_bar.name = "BlendTableDefaultBar"
-		_default_bar.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 6)))
-		parent.add_child(_default_bar)
+		_default_bar.custom_minimum_size = Vector2(276, 0)
+		_default_bar.add_theme_constant_override("separation", 8)
+		_default_popup.add_child(_default_bar)
 
-		var row := HFlowContainer.new()
-		row.add_theme_constant_override("h_separation", 10)
-		row.add_theme_constant_override("v_separation", 4)
-		_default_bar.add_child(row)
-
-		var caption := Label.new()
-		caption.text = "表默认融合"
-		caption.theme_type_variation = "SectionTitle"
-		caption.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		row.add_child(caption)
+		var title := Label.new()
+		title.text = "默认兜底融合设置"
+		title.theme_type_variation = "SectionTitle"
+		title.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_BODY)
+		_default_bar.add_child(title)
 
 		_default_override_check = CheckBox.new()
 		_default_override_check.name = "DefaultOverrideCheck"
-		_default_override_check.text = "覆写全局默认"
+		_default_override_check.text = "覆写项目全局默认"
 		_default_override_check.focus_mode = Control.FOCUS_NONE
 		_default_override_check.tooltip_text = "勾选后，角色表未命中的动画对将使用此表默认值；未勾选则穿透至项目全局默认表。"
 		_default_override_check.toggled.connect(_on_default_override_toggled)
-		row.add_child(_default_override_check)
+		_default_bar.add_child(_default_override_check)
 
-		var sec_box := HBoxContainer.new()
-		sec_box.add_theme_constant_override("separation", 4)
-		row.add_child(sec_box)
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_SM, Vector2(10, 8)))
+		_default_bar.add_child(card)
+		var card_box := VBoxContainer.new()
+		card_box.add_theme_constant_override("separation", 8)
+		card.add_child(card_box)
+
+		var sec_row := HBoxContainer.new()
+		sec_row.add_theme_constant_override("separation", 8)
+		card_box.add_child(sec_row)
 		var sec_lbl := Label.new()
 		sec_lbl.text = "默认时长"
 		sec_lbl.theme_type_variation = "TimelineMutedLabel"
-		sec_box.add_child(sec_lbl)
+		sec_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sec_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		sec_row.add_child(sec_lbl)
 		_default_seconds_spin = _make_seconds_spin("DefaultBlendSecondsSpin")
 		_default_seconds_spin.value_changed.connect(_on_default_seconds_changed)
-		sec_box.add_child(_default_seconds_spin)
+		sec_row.add_child(_default_seconds_spin)
 
-		var curve_box := HBoxContainer.new()
-		curve_box.add_theme_constant_override("separation", 4)
-		row.add_child(curve_box)
+		card_box.add_child(_make_hairline())
+
+		var curve_row := HBoxContainer.new()
+		curve_row.add_theme_constant_override("separation", 8)
+		card_box.add_child(curve_row)
 		var curve_lbl := Label.new()
 		curve_lbl.text = "默认曲线"
 		curve_lbl.theme_type_variation = "TimelineMutedLabel"
-		curve_box.add_child(curve_lbl)
+		curve_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		curve_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		curve_row.add_child(curve_lbl)
 		_default_curve_option = _make_curve_option("DefaultBlendCurveOption")
 		_default_curve_option.item_selected.connect(_on_default_curve_selected)
-		curve_box.add_child(_default_curve_option)
+		curve_row.add_child(_default_curve_option)
 
 		_default_custom_curve = _CustomCurveWidget.new()
 		_default_custom_curve.name = "DefaultCustomCurveWidget"
 		_default_custom_curve.visible = false
 		_default_custom_curve.curve_modified.connect(_on_default_custom_curve_modified)
-		row.add_child(_default_custom_curve)
+		_default_bar.add_child(_default_custom_curve)
 
 		_default_hint_label = Label.new()
 		_default_hint_label.theme_type_variation = "TimelineMutedLabel"
-		_default_hint_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		row.add_child(_default_hint_label)
+		_default_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_default_bar.add_child(_default_hint_label)
+
+	func _open_default_popup() -> void:
+		if not is_instance_valid(_default_popup) or not is_instance_valid(_default_summary_btn):
+			return
+		_sync_default_bar()
+		var rect: Rect2 = _default_summary_btn.get_screen_rect()
+		_default_popup.reset_size()
+		var pop_w := maxi(296, int(_default_popup.get_contents_minimum_size().x) + 24)
+		var pos := Vector2i(int(rect.end.x) - pop_w, int(rect.end.y) + 4)
+		_default_popup.popup(Rect2i(pos, Vector2i(pop_w, 0)))
+
+	# -------------------------------------------------------------------------
+	# Left Pane (~55%): Search + "+ 新建规则 ▾" + Delete + Full-Height List/Matrix
+	# -------------------------------------------------------------------------
+
+	func _build_left_pane(parent: Node) -> void:
+		var left_panel := PanelContainer.new()
+		left_panel.name = "BlendEditorLeftPane"
+		left_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		left_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		left_panel.size_flags_stretch_ratio = 1.22
+		left_panel.custom_minimum_size = Vector2(420, 260)
+		var lp_style := WorkspaceTheme.flat_surface(WorkspaceTheme.BG)
+		lp_style.border_color = WorkspaceTheme.BORDER_SUBTLE
+		lp_style.border_width_right = 1
+		left_panel.add_theme_stylebox_override("panel", lp_style)
+		parent.add_child(left_panel)
+
+		var left_vbox := VBoxContainer.new()
+		left_vbox.add_theme_constant_override("separation", 0)
+		left_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		left_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		left_panel.add_child(left_vbox)
+
+		# Top action bar: Search + "+ 新建规则 ▾" + Quiet Delete Icon
+		var top_bar := PanelContainer.new()
+		top_bar.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 7)))
+		left_vbox.add_child(top_bar)
+
+		var action_row := HBoxContainer.new()
+		action_row.add_theme_constant_override("separation", 6)
+		top_bar.add_child(action_row)
+
+		_search_edit = LineEdit.new()
+		_search_edit.name = "BlendSearchEdit"
+		_search_edit.placeholder_text = "搜索动画键或规则..."
+		_search_edit.clear_button_enabled = true
+		_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_search_edit.custom_minimum_size = Vector2(140, 26)
+		_search_edit.text_changed.connect(_on_search_changed)
+		action_row.add_child(_search_edit)
+
+		_add_rule_menu_btn = MenuButton.new()
+		_add_rule_menu_btn.name = "AddRuleMenuButton"
+		_add_rule_menu_btn.text = "+ 新建规则 ▾"
+		_add_rule_menu_btn.focus_mode = Control.FOCUS_NONE
+		_add_rule_menu_btn.custom_minimum_size = Vector2(98, 26)
+		_add_rule_menu_btn.add_theme_color_override("font_color", WorkspaceTheme.ACCENT_GLOW)
+		_add_rule_menu_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+		_add_rule_menu_btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+		_add_rule_menu_btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_BG, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.45), WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+		_add_rule_menu_btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL, WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+		_add_rule_menu_btn.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL.darkened(0.1), WorkspaceTheme.ACCENT_GLOW, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+		_add_rule_menu_btn.add_theme_stylebox_override("disabled", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+		var add_popup := _add_rule_menu_btn.get_popup()
+		add_popup.add_item("精确规则 (A→B)", 0)
+		add_popup.add_item("任意进入 (*→B)", 1)
+		add_popup.add_item("任意离开 (A→*)", 2)
+		add_popup.id_pressed.connect(_on_add_rule_menu_id_pressed)
+		action_row.add_child(_add_rule_menu_btn)
+
+		_delete_rule_btn = Button.new()
+		_delete_rule_btn.name = "DeleteRuleButton"
+		_delete_rule_btn.icon = _get_trash_icon()
+		_delete_rule_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_delete_rule_btn.custom_minimum_size = Vector2(28, 26)
+		_delete_rule_btn.tooltip_text = "删除选中规则 (Delete)"
+		_delete_rule_btn.focus_mode = Control.FOCUS_NONE
+		_delete_rule_btn.add_theme_color_override("icon_normal_color", WorkspaceTheme.TEXT_SECONDARY)
+		_delete_rule_btn.add_theme_color_override("icon_hover_color", WorkspaceTheme.DANGER)
+		_delete_rule_btn.add_theme_color_override("icon_disabled_color", WorkspaceTheme.DISABLED)
+		_delete_rule_btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(4, 4)))
+		_delete_rule_btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.DANGER_SOFT, Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.55), WorkspaceTheme.RADIUS_SM, Vector2(4, 4)))
+		_delete_rule_btn.add_theme_stylebox_override("disabled", WorkspaceTheme.surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(4, 4)))
+		_delete_rule_btn.pressed.connect(_delete_selected_rule)
+		action_row.add_child(_delete_rule_btn)
+
+		# Duplicate warning banner (only visible on conflict)
+		_rule_duplicate_panel = PanelContainer.new()
+		_rule_duplicate_panel.visible = false
+		_rule_duplicate_panel.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(
+			WorkspaceTheme.DANGER_SOFT,
+			Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.45),
+			Vector2(10, 5)
+		))
+		left_vbox.add_child(_rule_duplicate_panel)
+		_rule_duplicate_label = Label.new()
+		_rule_duplicate_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_rule_duplicate_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_rule_duplicate_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+		_rule_duplicate_panel.add_child(_rule_duplicate_label)
+
+		_build_list_view(left_vbox)
+		_build_matrix_view(left_vbox)
 
 	func _build_list_view(parent: Node) -> void:
 		_list_view_root = VBoxContainer.new()
 		_list_view_root.name = "BlendRuleListView"
 		_list_view_root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_list_view_root.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		_list_view_root.add_theme_constant_override("separation", 6)
+		_list_view_root.add_theme_constant_override("separation", 0)
 		parent.add_child(_list_view_root)
-
-		var action_row := HFlowContainer.new()
-		action_row.add_theme_constant_override("h_separation", 6)
-		action_row.add_theme_constant_override("v_separation", 4)
-		_list_view_root.add_child(action_row)
-
-		_add_exact_btn = Button.new()
-		_add_exact_btn.name = "AddExactRuleButton"
-		_add_exact_btn.text = "+ 精确规则 (A→B)"
-		_add_exact_btn.focus_mode = Control.FOCUS_NONE
-		_add_exact_btn.theme_type_variation = "TimelinePrimaryButton"
-		_add_exact_btn.pressed.connect(func() -> void: _add_new_rule(&"exact"))
-		action_row.add_child(_add_exact_btn)
-
-		_add_any_to_btn = Button.new()
-		_add_any_to_btn.name = "AddAnyToRuleButton"
-		_add_any_to_btn.text = "+ 任意进入 (*→B)"
-		_add_any_to_btn.focus_mode = Control.FOCUS_NONE
-		_add_any_to_btn.theme_type_variation = "ToolbarButton"
-		_add_any_to_btn.pressed.connect(func() -> void: _add_new_rule(&"any_to"))
-		action_row.add_child(_add_any_to_btn)
-
-		_add_from_any_btn = Button.new()
-		_add_from_any_btn.name = "AddFromAnyRuleButton"
-		_add_from_any_btn.text = "+ 任意离开 (A→*)"
-		_add_from_any_btn.focus_mode = Control.FOCUS_NONE
-		_add_from_any_btn.theme_type_variation = "ToolbarButton"
-		_add_from_any_btn.pressed.connect(func() -> void: _add_new_rule(&"from_any"))
-		action_row.add_child(_add_from_any_btn)
-
-		_delete_rule_btn = Button.new()
-		_delete_rule_btn.name = "DeleteRuleButton"
-		_delete_rule_btn.text = "删除规则"
-		_delete_rule_btn.tooltip_text = "删除选中规则 (Delete)"
-		_delete_rule_btn.focus_mode = Control.FOCUS_NONE
-		_delete_rule_btn.theme_type_variation = "DangerButton"
-		_delete_rule_btn.pressed.connect(_delete_selected_rule)
-		action_row.add_child(_delete_rule_btn)
 
 		_rule_tree = Tree.new()
 		_rule_tree.name = "BlendRuleTree"
 		_rule_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_rule_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		_rule_tree.hide_root = true
+		_rule_tree.hide_folding = true
 		_rule_tree.select_mode = Tree.SELECT_ROW
 		_rule_tree.columns = 5
 		_rule_tree.column_titles_visible = true
 		_rule_tree.set_column_title(0, "源动画 (From)")
 		_rule_tree.set_column_title(1, "目标动画 (To)")
-		_rule_tree.set_column_title(2, "类型")
-		_rule_tree.set_column_title(3, "融合时长 (s)")
-		_rule_tree.set_column_title(4, "融合曲线")
+		_rule_tree.set_column_title(2, "时长")
+		_rule_tree.set_column_title(3, "曲线")
+		_rule_tree.set_column_title(4, "类型")
+		_rule_tree.set_column_title_alignment(0, HORIZONTAL_ALIGNMENT_LEFT)
+		_rule_tree.set_column_title_alignment(1, HORIZONTAL_ALIGNMENT_LEFT)
+		_rule_tree.set_column_title_alignment(2, HORIZONTAL_ALIGNMENT_LEFT)
+		_rule_tree.set_column_title_alignment(3, HORIZONTAL_ALIGNMENT_LEFT)
+		_rule_tree.set_column_title_alignment(4, HORIZONTAL_ALIGNMENT_RIGHT)
 		_rule_tree.set_column_expand(0, true)
 		_rule_tree.set_column_expand(1, true)
 		_rule_tree.set_column_expand(2, false)
 		_rule_tree.set_column_expand(3, false)
 		_rule_tree.set_column_expand(4, false)
-		_rule_tree.set_column_custom_minimum_width(2, 76)
-		_rule_tree.set_column_custom_minimum_width(3, 88)
-		_rule_tree.set_column_custom_minimum_width(4, 72)
+		_rule_tree.set_column_custom_minimum_width(2, 68)
+		_rule_tree.set_column_custom_minimum_width(3, 66)
+		_rule_tree.set_column_custom_minimum_width(4, 78)
+		_rule_tree.add_theme_constant_override("v_separation", 8)
+		_rule_tree.add_theme_stylebox_override("panel", WorkspaceTheme.flat_surface(WorkspaceTheme.BG, Vector2(4, 2)))
 		_rule_tree.item_selected.connect(_on_rule_tree_selected)
 		_rule_tree.gui_input.connect(_on_rule_tree_gui_input)
 		_list_view_root.add_child(_rule_tree)
 
-		_rule_editor_card = PanelContainer.new()
-		_rule_editor_card.name = "SelectedRuleEditorCard"
-		_rule_editor_card.theme_type_variation = "SurfaceCard"
-		_list_view_root.add_child(_rule_editor_card)
-
-		var editor_box := VBoxContainer.new()
-		editor_box.add_theme_constant_override("separation", 8)
-		_rule_editor_card.add_child(editor_box)
-
-		var editor_title := Label.new()
-		editor_title.text = "选中规则详情"
-		editor_title.theme_type_variation = "SectionTitle"
-		editor_box.add_child(editor_title)
-
-		_rule_duplicate_panel = PanelContainer.new()
-		_rule_duplicate_panel.visible = false
-		_rule_duplicate_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(
-			WorkspaceTheme.DANGER_SOFT,
-			Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.55),
-			WorkspaceTheme.RADIUS_SM,
-			Vector2(8, 5)
-		))
-		editor_box.add_child(_rule_duplicate_panel)
-		_rule_duplicate_label = Label.new()
-		_rule_duplicate_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_rule_duplicate_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
-		_rule_duplicate_panel.add_child(_rule_duplicate_label)
-
-		var keys_grid := GridContainer.new()
-		keys_grid.columns = 3
-		keys_grid.add_theme_constant_override("h_separation", 8)
-		keys_grid.add_theme_constant_override("v_separation", 6)
-		editor_box.add_child(keys_grid)
-
-		var from_lbl := Label.new()
-		from_lbl.text = "源动画 (From)"
-		from_lbl.theme_type_variation = "TimelineMutedLabel"
-		keys_grid.add_child(from_lbl)
-
-		_rule_from_option = OptionButton.new()
-		_rule_from_option.name = "RuleFromKeyOption"
-		_rule_from_option.clip_text = true
-		_rule_from_option.focus_mode = Control.FOCUS_NONE
-		_rule_from_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_rule_from_option.item_selected.connect(func(idx: int) -> void: _on_rule_key_option_selected(true, idx))
-		keys_grid.add_child(_rule_from_option)
-
-		_rule_from_edit = LineEdit.new()
-		_rule_from_edit.name = "RuleFromKeyEdit"
-		_rule_from_edit.placeholder_text = "* (任意) 或手动输入动画键"
-		_rule_from_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_rule_from_edit.text_submitted.connect(func(text: String) -> void: _on_rule_key_text_committed(true, text))
-		_rule_from_edit.focus_exited.connect(func() -> void: _on_rule_key_text_committed(true, _rule_from_edit.text))
-		keys_grid.add_child(_rule_from_edit)
-
-		var to_lbl := Label.new()
-		to_lbl.text = "目标动画 (To)"
-		to_lbl.theme_type_variation = "TimelineMutedLabel"
-		keys_grid.add_child(to_lbl)
-
-		_rule_to_option = OptionButton.new()
-		_rule_to_option.name = "RuleToKeyOption"
-		_rule_to_option.clip_text = true
-		_rule_to_option.focus_mode = Control.FOCUS_NONE
-		_rule_to_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_rule_to_option.item_selected.connect(func(idx: int) -> void: _on_rule_key_option_selected(false, idx))
-		keys_grid.add_child(_rule_to_option)
-
-		_rule_to_edit = LineEdit.new()
-		_rule_to_edit.name = "RuleToKeyEdit"
-		_rule_to_edit.placeholder_text = "* (任意) 或手动输入动画键"
-		_rule_to_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_rule_to_edit.text_submitted.connect(func(text: String) -> void: _on_rule_key_text_committed(false, text))
-		_rule_to_edit.focus_exited.connect(func() -> void: _on_rule_key_text_committed(false, _rule_to_edit.text))
-		keys_grid.add_child(_rule_to_edit)
-
-		var params_row := HFlowContainer.new()
-		params_row.add_theme_constant_override("h_separation", 10)
-		params_row.add_theme_constant_override("v_separation", 6)
-		editor_box.add_child(params_row)
-
-		var rsec_box := HBoxContainer.new()
-		rsec_box.add_theme_constant_override("separation", 6)
-		params_row.add_child(rsec_box)
-		var rsec_lbl := Label.new()
-		rsec_lbl.text = "融合时长"
-		rsec_lbl.theme_type_variation = "TimelineMutedLabel"
-		rsec_box.add_child(rsec_lbl)
-		_rule_seconds_spin = _make_seconds_spin("RuleBlendSecondsSpin")
-		_rule_seconds_spin.value_changed.connect(_on_rule_seconds_changed)
-		rsec_box.add_child(_rule_seconds_spin)
-
-		var rcurve_box := HBoxContainer.new()
-		rcurve_box.add_theme_constant_override("separation", 6)
-		params_row.add_child(rcurve_box)
-		var rcurve_lbl := Label.new()
-		rcurve_lbl.text = "融合曲线"
-		rcurve_lbl.theme_type_variation = "TimelineMutedLabel"
-		rcurve_box.add_child(rcurve_lbl)
-		_rule_curve_option = _make_curve_option("RuleBlendCurveOption")
-		_rule_curve_option.item_selected.connect(_on_rule_curve_selected)
-		rcurve_box.add_child(_rule_curve_option)
-
-		_rule_custom_curve = _CustomCurveWidget.new()
-		_rule_custom_curve.name = "RuleCustomCurveWidget"
-		_rule_custom_curve.visible = false
-		_rule_custom_curve.curve_modified.connect(_on_rule_custom_curve_modified)
-		editor_box.add_child(_rule_custom_curve)
+	func _draw_rule_type_pill(item: TreeItem, rect: Rect2) -> void:
+		if not is_instance_valid(_rule_tree) or item == null:
+			return
+		var label_text := String(item.get_metadata(4))
+		var is_wildcard := bool(item.get_metadata(3))
+		var bg_col := WorkspaceTheme.WARNING_SOFT if is_wildcard else WorkspaceTheme.ACCENT_BG
+		var border_col := Color(WorkspaceTheme.AMBER.r, WorkspaceTheme.AMBER.g, WorkspaceTheme.AMBER.b, 0.35) if is_wildcard else Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.35)
+		var text_col := WorkspaceTheme.AMBER if is_wildcard else WorkspaceTheme.ACCENT
+		var font := _rule_tree.get_theme_font("font")
+		if font == null:
+			font = ThemeDB.fallback_font
+		var font_sz := 11
+		var ts := font.get_string_size(label_text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz)
+		var pill_w := minf(rect.size.x - 6.0, ts.x + 14.0)
+		var pill_h := 20.0
+		var pill_rect := Rect2(
+			Vector2(rect.end.x - pill_w - 4.0, rect.position.y + (rect.size.y - pill_h) * 0.5),
+			Vector2(pill_w, pill_h)
+		)
+		var ci := _rule_tree.get_canvas_item()
+		var pill_style := WorkspaceTheme.soft_pill_surface(bg_col, border_col, Vector2.ZERO)
+		pill_style.set_corner_radius_all(9)
+		pill_style.draw(ci, pill_rect)
+		var tx := pill_rect.position.x + (pill_w - ts.x) * 0.5
+		var ty := pill_rect.position.y + (pill_h - font.get_height(font_sz)) * 0.5 + font.get_ascent(font_sz)
+		_rule_tree.draw_string(font, Vector2(tx, ty), label_text, HORIZONTAL_ALIGNMENT_LEFT, pill_w - 6.0, font_sz, text_col)
 
 	func _build_matrix_view(parent: Node) -> void:
 		_matrix_view_root = VBoxContainer.new()
@@ -837,18 +928,19 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_matrix_view_root.visible = false
 		_matrix_view_root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_matrix_view_root.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		_matrix_view_root.add_theme_constant_override("separation", 6)
+		_matrix_view_root.add_theme_constant_override("separation", 4)
 		parent.add_child(_matrix_view_root)
 
-		var legend := HBoxContainer.new()
-		legend.add_theme_constant_override("separation", 12)
-		_matrix_view_root.add_child(legend)
+		var legend_wrap := MarginContainer.new()
+		legend_wrap.add_theme_constant_override("margin_left", 10)
+		legend_wrap.add_theme_constant_override("margin_right", 10)
+		legend_wrap.add_theme_constant_override("margin_top", 6)
+		_matrix_view_root.add_child(legend_wrap)
 		var legend_lbl := Label.new()
-		legend_lbl.text = "行 = 源动画 (From) · 列 = 目标动画 (To) · 高亮格 = 显式规则 · 淡色格 = 继承/兜底值"
+		legend_lbl.text = "行 = 源动画 (From) · 列 = 目标动画 (To) · 蓝色格 = 显式规则 · 暗色格 = 继承/兜底"
 		legend_lbl.theme_type_variation = "TimelineMutedLabel"
 		legend_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		legend_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		legend.add_child(legend_lbl)
+		legend_wrap.add_child(legend_lbl)
 
 		_matrix_scroll = ScrollContainer.new()
 		_matrix_scroll.name = "BlendMatrixScroll"
@@ -858,7 +950,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 		var grid_margin := MarginContainer.new()
 		for side in ["left", "top", "right", "bottom"]:
-			grid_margin.add_theme_constant_override("margin_" + side, 4)
+			grid_margin.add_theme_constant_override("margin_" + side, 8)
 		_matrix_scroll.add_child(grid_margin)
 
 		_matrix_grid = GridContainer.new()
@@ -870,103 +962,142 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_matrix_empty_label = Label.new()
 		_matrix_empty_label.visible = false
 		_matrix_empty_label.theme_type_variation = "TimelineMutedLabel"
+		_matrix_empty_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_matrix_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_matrix_empty_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		_matrix_empty_label.text = "当前没有可显示的动画键。请切换到角色预制体，或先在规则列表中添加规则。"
 		_matrix_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_matrix_view_root.add_child(_matrix_empty_label)
 
-		_cell_bar = PanelContainer.new()
-		_cell_bar.name = "MatrixCellInspectorBar"
-		_cell_bar.theme_type_variation = "SurfaceCard"
-		_matrix_view_root.add_child(_cell_bar)
+	# -------------------------------------------------------------------------
+	# Right Pane (~45%): Inline [源 ▾]→[目标 ▾] Header + Spacious 3D Stage + 2-Row Controls
+	# -------------------------------------------------------------------------
 
-		var cell_vbox := VBoxContainer.new()
-		cell_vbox.add_theme_constant_override("separation", 6)
-		_cell_bar.add_child(cell_vbox)
+	func _make_key_pill(is_from: bool) -> PanelContainer:
+		var pill := PanelContainer.new()
+		pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		pill.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(6, 2)))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 2)
+		pill.add_child(row)
 
-		var cell_top := HBoxContainer.new()
-		cell_top.add_theme_constant_override("separation", 8)
-		cell_vbox.add_child(cell_top)
+		var edit := LineEdit.new()
+		edit.name = "RuleFromKeyEdit" if is_from else "RuleToKeyEdit"
+		edit.flat = true
+		edit.expand_to_text_length = true
+		edit.custom_minimum_size = Vector2(48, 22)
+		edit.placeholder_text = "*"
+		edit.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_BODY)
+		edit.add_theme_color_override("font_color", WorkspaceTheme.TEXT if is_from else WorkspaceTheme.ACCENT)
+		edit.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		edit.add_theme_stylebox_override("read_only", StyleBoxEmpty.new())
+		edit.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		edit.text_submitted.connect(func(text: String) -> void: _on_rule_key_text_committed(is_from, text))
+		edit.focus_exited.connect(func() -> void: _on_rule_key_text_committed(is_from, edit.text))
+		row.add_child(edit)
 
-		_cell_title_label = Label.new()
-		_cell_title_label.theme_type_variation = "SectionTitle"
-		_cell_title_label.text = "点击矩阵单元格以查看或编辑"
-		_cell_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_cell_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		cell_top.add_child(_cell_title_label)
+		var menu_btn := MenuButton.new()
+		menu_btn.name = "RuleFromKeyMenu" if is_from else "RuleToKeyMenu"
+		menu_btn.text = "▾"
+		menu_btn.focus_mode = Control.FOCUS_NONE
+		menu_btn.custom_minimum_size = Vector2(18, 22)
+		menu_btn.add_theme_font_size_override("font_size", 11)
+		menu_btn.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+		menu_btn.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
+		menu_btn.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		menu_btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, Color.TRANSPARENT, 3, Vector2.ZERO, 0))
+		menu_btn.get_popup().id_pressed.connect(func(idx: int) -> void: _on_rule_key_option_selected(is_from, idx))
+		row.add_child(menu_btn)
 
-		_cell_source_label = Label.new()
-		_cell_source_label.theme_type_variation = "TimelineMutedLabel"
-		cell_top.add_child(_cell_source_label)
-
-		var cell_controls := HFlowContainer.new()
-		cell_controls.add_theme_constant_override("h_separation", 8)
-		cell_controls.add_theme_constant_override("v_separation", 4)
-		cell_vbox.add_child(cell_controls)
-
-		var csec_lbl := Label.new()
-		csec_lbl.text = "时长"
-		csec_lbl.theme_type_variation = "TimelineMutedLabel"
-		cell_controls.add_child(csec_lbl)
-		_cell_seconds_spin = _make_seconds_spin("MatrixCellSecondsSpin")
-		_cell_seconds_spin.value_changed.connect(_on_cell_seconds_changed)
-		cell_controls.add_child(_cell_seconds_spin)
-
-		var ccurve_lbl := Label.new()
-		ccurve_lbl.text = "曲线"
-		ccurve_lbl.theme_type_variation = "TimelineMutedLabel"
-		cell_controls.add_child(ccurve_lbl)
-		_cell_curve_option = _make_curve_option("MatrixCellCurveOption")
-		_cell_curve_option.item_selected.connect(_on_cell_curve_selected)
-		cell_controls.add_child(_cell_curve_option)
-
-		_cell_create_btn = Button.new()
-		_cell_create_btn.name = "CreateCellRuleButton"
-		_cell_create_btn.text = "创建专属规则"
-		_cell_create_btn.focus_mode = Control.FOCUS_NONE
-		_cell_create_btn.theme_type_variation = "TimelinePrimaryButton"
-		_cell_create_btn.pressed.connect(_on_cell_create_rule_pressed)
-		cell_controls.add_child(_cell_create_btn)
-
-		_cell_delete_btn = Button.new()
-		_cell_delete_btn.name = "DeleteCellRuleButton"
-		_cell_delete_btn.text = "移除专属规则"
-		_cell_delete_btn.focus_mode = Control.FOCUS_NONE
-		_cell_delete_btn.theme_type_variation = "DangerButton"
-		_cell_delete_btn.pressed.connect(_on_cell_delete_rule_pressed)
-		cell_controls.add_child(_cell_delete_btn)
-
-		_cell_custom_curve = _CustomCurveWidget.new()
-		_cell_custom_curve.name = "MatrixCellCustomCurveWidget"
-		_cell_custom_curve.visible = false
-		_cell_custom_curve.curve_modified.connect(_on_cell_custom_curve_modified)
-		cell_vbox.add_child(_cell_custom_curve)
+		if is_from:
+			_rule_from_edit = edit
+			_rule_from_menu = menu_btn
+		else:
+			_rule_to_edit = edit
+			_rule_to_menu = menu_btn
+		return pill
 
 	func _build_preview_pane(parent: Node) -> void:
 		var preview_card := PanelContainer.new()
 		preview_card.name = "BlendLivePreviewPane"
-		preview_card.theme_type_variation = "SurfaceCard"
 		preview_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		preview_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		preview_card.size_flags_stretch_ratio = 1.0
-		preview_card.custom_minimum_size = Vector2(310, 260)
+		preview_card.custom_minimum_size = Vector2(340, 260)
+		preview_card.add_theme_stylebox_override("panel", WorkspaceTheme.flat_surface(WorkspaceTheme.PREVIEW_BG))
 		parent.add_child(preview_card)
 
 		var vbox := VBoxContainer.new()
 		vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		vbox.add_theme_constant_override("separation", 6)
+		vbox.add_theme_constant_override("separation", 0)
 		preview_card.add_child(vbox)
 
-		var heading := Label.new()
-		heading.text = "3D 实时融合预览"
-		heading.theme_type_variation = "SectionTitle"
-		vbox.add_child(heading)
+		# --- Preview Header Strip: [ 源 ▾ ] → [ 目标 ▾ ]  +  Type Pill ---
+		var hdr_strip := PanelContainer.new()
+		hdr_strip.name = "PreviewRuleHeader"
+		hdr_strip.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 6)))
+		vbox.add_child(hdr_strip)
 
+		var hdr_row := HBoxContainer.new()
+		hdr_row.add_theme_constant_override("separation", 6)
+		hdr_strip.add_child(hdr_row)
+
+		hdr_row.add_child(_make_key_pill(true))
+		var arrow_lbl := Label.new()
+		arrow_lbl.text = "→"
+		arrow_lbl.theme_type_variation = "TimelineMutedLabel"
+		arrow_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		hdr_row.add_child(arrow_lbl)
+		hdr_row.add_child(_make_key_pill(false))
+
+		var hdr_spacer := Control.new()
+		hdr_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hdr_row.add_child(hdr_spacer)
+
+		_cell_create_btn = Button.new()
+		_cell_create_btn.name = "CreateCellRuleButton"
+		_cell_create_btn.text = "+ 创建精确规则"
+		_cell_create_btn.visible = false
+		_cell_create_btn.focus_mode = Control.FOCUS_NONE
+		_cell_create_btn.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_cell_create_btn.theme_type_variation = "TimelinePrimaryButton"
+		_cell_create_btn.pressed.connect(_on_cell_create_rule_pressed)
+		hdr_row.add_child(_cell_create_btn)
+
+		_cell_delete_btn = Button.new()
+		_cell_delete_btn.name = "DeleteCellRuleButton"
+		_cell_delete_btn.icon = _get_trash_icon()
+		_cell_delete_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_cell_delete_btn.custom_minimum_size = Vector2(24, 24)
+		_cell_delete_btn.visible = false
+		_cell_delete_btn.focus_mode = Control.FOCUS_NONE
+		_cell_delete_btn.tooltip_text = "移除当前矩阵单元格的专属规则（恢复继承/兜底）"
+		_cell_delete_btn.theme_type_variation = "ToolbarButton"
+		_cell_delete_btn.pressed.connect(_on_cell_delete_rule_pressed)
+		hdr_row.add_child(_cell_delete_btn)
+
+		_preview_type_badge = PanelContainer.new()
+		_preview_type_badge.name = "PreviewRuleTypeBadge"
+		_preview_type_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		hdr_row.add_child(_preview_type_badge)
+		_preview_type_label = Label.new()
+		_preview_type_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_preview_type_label.text = "默认兜底"
+		_preview_type_badge.add_child(_preview_type_label)
+		_set_type_badge("默认兜底", WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.TEXT_SECONDARY)
+
+		# Auto-hidden auxiliary row 1: Preview character selector (only shown for Global/File mode)
 		_preview_char_row = HBoxContainer.new()
 		_preview_char_row.name = "PreviewCharacterRow"
 		_preview_char_row.add_theme_constant_override("separation", 6)
 		_preview_char_row.visible = false
-		vbox.add_child(_preview_char_row)
+		var char_strip := PanelContainer.new()
+		char_strip.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 4)))
+		char_strip.add_child(_preview_char_row)
+		vbox.add_child(char_strip)
+		_preview_char_row.visibility_changed.connect(func() -> void: char_strip.visible = _preview_char_row.visible)
+		char_strip.visible = false
 		var pchar_lbl := Label.new()
 		pchar_lbl.text = "预览角色"
 		pchar_lbl.theme_type_variation = "TimelineMutedLabel"
@@ -979,13 +1110,19 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_preview_char_option.item_selected.connect(_on_preview_character_selected)
 		_preview_char_row.add_child(_preview_char_option)
 
+		# Auto-hidden auxiliary row 2: Wildcard sample picker (only shown when previewing *)
 		_preview_sample_row = HBoxContainer.new()
 		_preview_sample_row.name = "PreviewWildcardSampleRow"
-		_preview_sample_row.add_theme_constant_override("separation", 4)
+		_preview_sample_row.add_theme_constant_override("separation", 6)
 		_preview_sample_row.visible = false
-		vbox.add_child(_preview_sample_row)
+		var sample_strip := PanelContainer.new()
+		sample_strip.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 4)))
+		sample_strip.add_child(_preview_sample_row)
+		vbox.add_child(sample_strip)
+		_preview_sample_row.visibility_changed.connect(func() -> void: sample_strip.visible = _preview_sample_row.visible)
+		sample_strip.visible = false
 		var sf_lbl := Label.new()
-		sf_lbl.text = "示例源"
+		sf_lbl.text = "通配示例"
 		sf_lbl.theme_type_variation = "TimelineMutedLabel"
 		_preview_sample_row.add_child(sf_lbl)
 		_preview_sample_from_option = OptionButton.new()
@@ -996,7 +1133,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_preview_sample_from_option.item_selected.connect(_on_preview_sample_changed)
 		_preview_sample_row.add_child(_preview_sample_from_option)
 		var st_lbl := Label.new()
-		st_lbl.text = "→ 目标"
+		st_lbl.text = "→"
 		st_lbl.theme_type_variation = "TimelineMutedLabel"
 		_preview_sample_row.add_child(st_lbl)
 		_preview_sample_to_option = OptionButton.new()
@@ -1007,22 +1144,13 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_preview_sample_to_option.item_selected.connect(_on_preview_sample_changed)
 		_preview_sample_row.add_child(_preview_sample_to_option)
 
-		var resolved_panel := PanelContainer.new()
-		resolved_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(8, 5)))
-		vbox.add_child(resolved_panel)
-		_preview_resolved_label = Label.new()
-		_preview_resolved_label.name = "PreviewResolvedSummary"
-		_preview_resolved_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_preview_resolved_label.add_theme_font_size_override("font_size", 11)
-		_preview_resolved_label.text = "选择规则或矩阵单元格以预览融合效果"
-		resolved_panel.add_child(_preview_resolved_label)
-
+		# --- Spacious 3D Transition Preview Stage (~75% height) ---
 		_preview_viewport_host = PanelContainer.new()
 		_preview_viewport_host.name = "PreviewViewportHost"
 		_preview_viewport_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_preview_viewport_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		_preview_viewport_host.custom_minimum_size = Vector2(240, 200)
-		_preview_viewport_host.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.PREVIEW_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM))
+		_preview_viewport_host.custom_minimum_size = Vector2(260, 220)
+		_preview_viewport_host.add_theme_stylebox_override("panel", WorkspaceTheme.flat_surface(WorkspaceTheme.PREVIEW_BG))
 		vbox.add_child(_preview_viewport_host)
 
 		_preview_unavailable_label = Label.new()
@@ -1031,37 +1159,71 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_preview_unavailable_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		_preview_unavailable_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_preview_unavailable_label.theme_type_variation = "TimelineMutedLabel"
-		_preview_unavailable_label.text = "请选择具体角色及源/目标动画以查看 3D 实时融合预览。"
+		_preview_unavailable_label.text = "选择规则或矩阵单元格以预览 3D 实时融合效果"
 		_preview_viewport_host.add_child(_preview_unavailable_label)
 
+		# Auto-hidden 2D BlendSpace coordinate pads (only visible if source or target is a 2D BlendSpace)
 		_preview_coord_row = HBoxContainer.new()
 		_preview_coord_row.name = "PreviewBlendSpaceCoords"
 		_preview_coord_row.visible = false
 		_preview_coord_row.add_theme_constant_override("separation", 6)
-		vbox.add_child(_preview_coord_row)
-		_preview_source_canvas = _make_coord_pad(_preview_coord_row, "源 2D 混合坐标", true)
-		_preview_target_canvas = _make_coord_pad(_preview_coord_row, "目标 2D 混合坐标", false)
+		var coord_wrap := PanelContainer.new()
+		coord_wrap.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(8, 5)))
+		coord_wrap.add_child(_preview_coord_row)
+		vbox.add_child(coord_wrap)
+		_preview_coord_row.visibility_changed.connect(func() -> void: coord_wrap.visible = _preview_coord_row.visible)
+		coord_wrap.visible = false
+		_preview_source_canvas = _make_coord_pad(_preview_coord_row, "源 2D 坐标", true)
+		_preview_target_canvas = _make_coord_pad(_preview_coord_row, "目标 2D 坐标", false)
+
+		# --- Ultra-Compact 2-Row Bottom Controls ---
+		var controls_panel := PanelContainer.new()
+		controls_panel.name = "BlendPreviewBottomControls"
+		var ctrl_style := WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2.ZERO)
+		ctrl_style.border_width_top = 1
+		ctrl_style.border_width_bottom = 0
+		controls_panel.add_theme_stylebox_override("panel", ctrl_style)
+		vbox.add_child(controls_panel)
+
+		var ctrl_vbox := VBoxContainer.new()
+		ctrl_vbox.add_theme_constant_override("separation", 0)
+		controls_panel.add_child(ctrl_vbox)
+
+		# Row 1: ONLY ONE playback slider + inline 切入帧
+		var row1_margin := MarginContainer.new()
+		row1_margin.add_theme_constant_override("margin_left", 10)
+		row1_margin.add_theme_constant_override("margin_right", 10)
+		row1_margin.add_theme_constant_override("margin_top", 7)
+		row1_margin.add_theme_constant_override("margin_bottom", 7)
+		ctrl_vbox.add_child(row1_margin)
 
 		var play_row := HBoxContainer.new()
 		play_row.add_theme_constant_override("separation", 6)
-		vbox.add_child(play_row)
+		row1_margin.add_child(play_row)
 
 		_preview_play_btn = Button.new()
 		_preview_play_btn.name = "BlendPreviewPlayButton"
-		_preview_play_btn.text = "播放"
+		_preview_play_btn.text = "▶"
 		_preview_play_btn.focus_mode = Control.FOCUS_NONE
 		_preview_play_btn.theme_type_variation = "TimelinePrimaryButton"
-		_preview_play_btn.custom_minimum_size = Vector2(56, 26)
+		_preview_play_btn.custom_minimum_size = Vector2(28, 24)
+		_preview_play_btn.tooltip_text = "播放 / 暂停融合预览"
 		_preview_play_btn.pressed.connect(_toggle_preview_play)
 		play_row.add_child(_preview_play_btn)
 
-		_preview_loop_check = CheckBox.new()
-		_preview_loop_check.name = "BlendPreviewLoopCheck"
-		_preview_loop_check.text = "循环"
-		_preview_loop_check.button_pressed = true
-		_preview_loop_check.focus_mode = Control.FOCUS_NONE
-		_preview_loop_check.toggled.connect(func(v: bool) -> void: _preview_loop = v)
-		play_row.add_child(_preview_loop_check)
+		_preview_loop_btn = Button.new()
+		_preview_loop_btn.name = "BlendPreviewLoopCheck"
+		_preview_loop_btn.text = "循环"
+		_preview_loop_btn.toggle_mode = true
+		_preview_loop_btn.button_pressed = true
+		_preview_loop_btn.focus_mode = Control.FOCUS_NONE
+		_preview_loop_btn.custom_minimum_size = Vector2(40, 24)
+		_preview_loop_btn.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_preview_loop_btn.toggled.connect(func(v: bool) -> void:
+			_preview_loop = v
+			_style_loop_pill(v))
+		_style_loop_pill(true)
+		play_row.add_child(_preview_loop_btn)
 
 		_preview_scrubber = HSlider.new()
 		_preview_scrubber.name = "BlendPreviewScrubber"
@@ -1074,55 +1236,172 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_seek_preview(val))
 		play_row.add_child(_preview_scrubber)
 
-		var prog_row := HBoxContainer.new()
-		prog_row.add_theme_constant_override("separation", 6)
-		vbox.add_child(prog_row)
-		var prog_lbl := Label.new()
-		prog_lbl.text = "融合进度"
-		prog_lbl.theme_type_variation = "TimelineMutedLabel"
-		prog_row.add_child(prog_lbl)
-		_preview_progress_bar = ProgressBar.new()
-		_preview_progress_bar.name = "BlendWeightProgressBar"
-		_preview_progress_bar.min_value = 0.0
-		_preview_progress_bar.max_value = 100.0
-		_preview_progress_bar.value = 0.0
-		_preview_progress_bar.show_percentage = false
-		_preview_progress_bar.custom_minimum_size = Vector2(80, 14)
-		_preview_progress_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_preview_progress_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		prog_row.add_child(_preview_progress_bar)
 		_preview_progress_label = Label.new()
-		_preview_progress_label.theme_type_variation = "TimelineMutedLabel"
-		_preview_progress_label.text = "0%"
-		prog_row.add_child(_preview_progress_label)
+		_preview_progress_label.name = "BlendPreviewTimeReadout"
+		_preview_progress_label.add_theme_font_override("font", WorkspaceTheme.mono_font())
+		_preview_progress_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_preview_progress_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+		_preview_progress_label.text = "0.00s / 0.12s"
+		_preview_progress_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		play_row.add_child(_preview_progress_label)
 
-		var sf_row := HBoxContainer.new()
-		sf_row.add_theme_constant_override("separation", 6)
-		vbox.add_child(sf_row)
-		var sframe_lbl := Label.new()
-		sframe_lbl.text = "源动画切入帧"
-		sframe_lbl.theme_type_variation = "TimelineMutedLabel"
-		sf_row.add_child(sframe_lbl)
-		_preview_source_frame_slider = HSlider.new()
-		_preview_source_frame_slider.name = "SourceEntryFrameSlider"
-		_preview_source_frame_slider.min_value = 0.0
-		_preview_source_frame_slider.max_value = 30.0
-		_preview_source_frame_slider.step = 1.0
-		_preview_source_frame_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_preview_source_frame_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		_preview_source_frame_slider.value_changed.connect(func(v: float) -> void:
+		play_row.add_child(_make_vsep())
+
+		var cut_lbl := Label.new()
+		cut_lbl.text = "切入帧"
+		cut_lbl.theme_type_variation = "TimelineMutedLabel"
+		cut_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		play_row.add_child(cut_lbl)
+
+		_preview_source_frame_spin = SpinBox.new()
+		_preview_source_frame_spin.name = "SourceEntryFrameSpin"
+		_preview_source_frame_spin.min_value = 0.0
+		_preview_source_frame_spin.max_value = 30.0
+		_preview_source_frame_spin.step = 1.0
+		_preview_source_frame_spin.rounded = true
+		_preview_source_frame_spin.custom_minimum_size = Vector2(56, 24)
+		_preview_source_frame_spin.tooltip_text = "源动画开始融合时的切入帧"
+		_preview_source_frame_spin.get_line_edit().add_theme_font_override("font", WorkspaceTheme.mono_font())
+		_preview_source_frame_spin.get_line_edit().add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		_preview_source_frame_spin.get_line_edit().alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		_preview_source_frame_spin.value_changed.connect(func(v: float) -> void:
 			_preview_source_frame = v
-			_preview_source_frame_value.text = "%d 帧" % roundi(v)
 			_preview_playing = false
 			_sync_preview_play_button()
 			_seed_preview_pose()
 			_seek_preview(_preview_elapsed))
-		sf_row.add_child(_preview_source_frame_slider)
-		_preview_source_frame_value = Label.new()
-		_preview_source_frame_value.theme_type_variation = "TimelineMutedLabel"
-		_preview_source_frame_value.custom_minimum_size = Vector2(44, 0)
-		_preview_source_frame_value.text = "0 帧"
-		sf_row.add_child(_preview_source_frame_value)
+		play_row.add_child(_preview_source_frame_spin)
+
+		ctrl_vbox.add_child(_make_hairline())
+
+		# Row 2: Single Unified Blend Bar — 时长 + 4 Presets | 曲线 + 5 Tiny Curve Thumbnails
+		var row2_margin := MarginContainer.new()
+		row2_margin.add_theme_constant_override("margin_left", 10)
+		row2_margin.add_theme_constant_override("margin_right", 10)
+		row2_margin.add_theme_constant_override("margin_top", 7)
+		row2_margin.add_theme_constant_override("margin_bottom", 7)
+		ctrl_vbox.add_child(row2_margin)
+
+		var blend_row := HBoxContainer.new()
+		blend_row.add_theme_constant_override("separation", 6)
+		row2_margin.add_child(blend_row)
+
+		var dur_lbl := Label.new()
+		dur_lbl.text = "时长"
+		dur_lbl.theme_type_variation = "TimelineMutedLabel"
+		dur_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		blend_row.add_child(dur_lbl)
+
+		_rule_seconds_spin = _make_seconds_spin("RuleBlendSecondsSpin")
+		_rule_seconds_spin.custom_minimum_size = Vector2(72, 24)
+		_rule_seconds_spin.value_changed.connect(_on_rule_seconds_changed)
+		blend_row.add_child(_rule_seconds_spin)
+
+		_duration_preset_btns.clear()
+		for preset_sec in DURATION_PRESETS:
+			var pbtn := Button.new()
+			pbtn.text = "%.2f" % preset_sec
+			pbtn.focus_mode = Control.FOCUS_NONE
+			pbtn.custom_minimum_size = Vector2(36, 22)
+			pbtn.add_theme_font_override("font", WorkspaceTheme.mono_font())
+			pbtn.add_theme_font_size_override("font_size", 10)
+			pbtn.tooltip_text = "快速设置融合时长为 %.2fs" % preset_sec
+			pbtn.pressed.connect(_on_duration_preset_pressed.bind(float(preset_sec)))
+			_style_preset_chip(pbtn, false)
+			blend_row.add_child(pbtn)
+			_duration_preset_btns.append(pbtn)
+
+		var r2_spacer := Control.new()
+		r2_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		blend_row.add_child(r2_spacer)
+
+		blend_row.add_child(_make_vsep())
+
+		var curve_lbl := Label.new()
+		curve_lbl.text = "曲线"
+		curve_lbl.theme_type_variation = "TimelineMutedLabel"
+		curve_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		blend_row.add_child(curve_lbl)
+
+		var curve_strip := PanelContainer.new()
+		curve_strip.name = "CurveThumbnailStrip"
+		curve_strip.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(2, 2)))
+		blend_row.add_child(curve_strip)
+
+		var thumb_row := HBoxContainer.new()
+		thumb_row.add_theme_constant_override("separation", 2)
+		curve_strip.add_child(thumb_row)
+
+		var thumb_defs := [
+			[Rule.BlendCurve.LINEAR, "线性 (Linear) — 默认"],
+			[Rule.BlendCurve.SMOOTH, "平滑 (Smooth)"],
+			[Rule.BlendCurve.EASE_IN, "缓入 (Ease In)"],
+			[Rule.BlendCurve.EASE_OUT, "缓出 (Ease Out)"],
+			[Rule.BlendCurve.CUSTOM, "自定义曲线 (点击编辑)"],
+		]
+		_curve_thumb_btns.clear()
+		for entry in thumb_defs:
+			var mode_id: int = int(entry[0])
+			var tbtn := _CurveThumbButton.new(mode_id, String(entry[1]))
+			tbtn.name = "CurveThumb_%d" % mode_id
+			tbtn.pressed.connect(_on_curve_thumb_pressed.bind(mode_id))
+			thumb_row.add_child(tbtn)
+			_curve_thumb_btns[mode_id] = tbtn
+
+		# Compact PopupPanel for 5th Custom Curve thumbnail (NO big permanent curve box!)
+		_custom_curve_popup = PopupPanel.new()
+		_custom_curve_popup.name = "CustomCurvePopup"
+		_custom_curve_popup.theme = WorkspaceTheme.workspace()
+		_custom_curve_popup.add_theme_stylebox_override("panel", WorkspaceTheme.elevated_popup_surface(WorkspaceTheme.DRAWER_BG, WorkspaceTheme.BORDER_STRONG, WorkspaceTheme.RADIUS_MD, Vector2(12, 10)))
+		add_child(_custom_curve_popup)
+
+		var cpop_box := VBoxContainer.new()
+		cpop_box.custom_minimum_size = Vector2(248, 0)
+		cpop_box.add_theme_constant_override("separation", 8)
+		_custom_curve_popup.add_child(cpop_box)
+		var cpop_title := Label.new()
+		cpop_title.text = "自定义融合曲线"
+		cpop_title.theme_type_variation = "SectionTitle"
+		cpop_title.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_BODY)
+		cpop_box.add_child(cpop_title)
+		_rule_custom_curve = _CustomCurveWidget.new()
+		_rule_custom_curve.name = "RuleCustomCurveWidget"
+		_rule_custom_curve.curve_modified.connect(_on_rule_custom_curve_modified)
+		cpop_box.add_child(_rule_custom_curve)
+
+	func _style_loop_pill(active: bool) -> void:
+		if not is_instance_valid(_preview_loop_btn):
+			return
+		if active:
+			_preview_loop_btn.add_theme_color_override("font_color", WorkspaceTheme.ACCENT_GLOW)
+			_preview_loop_btn.add_theme_color_override("font_pressed_color", WorkspaceTheme.ACCENT_GLOW)
+			_preview_loop_btn.add_theme_stylebox_override("normal", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.ACCENT_BG, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.45), Vector2(7, 3)))
+			_preview_loop_btn.add_theme_stylebox_override("pressed", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT, Vector2(7, 3)))
+			_preview_loop_btn.add_theme_stylebox_override("hover", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT_GLOW, Vector2(7, 3)))
+			_preview_loop_btn.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT_GLOW, Vector2(7, 3)))
+		else:
+			_preview_loop_btn.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+			_preview_loop_btn.add_theme_color_override("font_pressed_color", WorkspaceTheme.TEXT)
+			_preview_loop_btn.add_theme_stylebox_override("normal", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(7, 3)))
+			_preview_loop_btn.add_theme_stylebox_override("hover", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.BORDER_STRONG, Vector2(7, 3)))
+
+	func _style_preset_chip(btn: Button, active: bool) -> void:
+		if active:
+			btn.add_theme_color_override("font_color", WorkspaceTheme.ACCENT_GLOW)
+			btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT, 3, Vector2(4, 2)))
+			btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_BG, WorkspaceTheme.ACCENT_GLOW, 3, Vector2(4, 2)))
+		else:
+			btn.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+			btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, 3, Vector2(4, 2)))
+			btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.BORDER_STRONG, 3, Vector2(4, 2)))
+		btn.add_theme_stylebox_override("disabled", WorkspaceTheme.surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, 3, Vector2(4, 2)))
+
+	func _set_type_badge(text: String, bg: Color, fg: Color) -> void:
+		if is_instance_valid(_preview_type_label):
+			_preview_type_label.text = text
+			_preview_type_label.add_theme_color_override("font_color", fg)
+		if is_instance_valid(_preview_type_badge):
+			_preview_type_badge.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(bg, Color(fg.r, fg.g, fg.b, 0.30), Vector2(8, 2)))
 
 	func _make_coord_pad(parent: Control, caption: String, is_source: bool) -> Control:
 		var col := VBoxContainer.new()
@@ -1134,10 +1413,10 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		lbl.theme_type_variation = "TimelineMutedLabel"
 		lbl.add_theme_font_size_override("font_size", 11)
 		col.add_child(lbl)
-		var canvas := Canvas.new()
-		canvas.custom_minimum_size = Vector2(110, 110)
-		col.add_child(canvas)
-		canvas.preview_changed.connect(func(pos: Vector2) -> void:
+		var pad := Canvas.new()
+		pad.custom_minimum_size = Vector2(104, 104)
+		col.add_child(pad)
+		pad.preview_changed.connect(func(pos: Vector2) -> void:
 			if is_source:
 				_preview_source_pos = _clamp_space_pos(_preview_source_space, pos)
 			else:
@@ -1147,12 +1426,21 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_sync_preview_play_button()
 			_seed_preview_pose()
 			_seek_preview(_preview_elapsed))
-		return canvas
+		return pad
 
 	func _make_vsep() -> VSeparator:
 		var sep := VSeparator.new()
 		sep.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		sep.custom_minimum_size.y = 18
+		return sep
+
+	func _make_hairline() -> HSeparator:
+		var sep := HSeparator.new()
+		sep.add_theme_constant_override("separation", 1)
+		var line := StyleBoxLine.new()
+		line.color = WorkspaceTheme.BORDER_SUBTLE
+		line.thickness = 1
+		sep.add_theme_stylebox_override("separator", line)
 		return sep
 
 	func _make_seconds_spin(control_name: String) -> SpinBox:
@@ -1162,15 +1450,18 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		spin.max_value = 10.0
 		spin.step = 0.01
 		spin.allow_greater = true
-		spin.suffix = "s"
-		spin.custom_minimum_size = Vector2(82, 26)
+		spin.suffix = " s"
+		spin.custom_minimum_size = Vector2(82, 24)
+		spin.get_line_edit().add_theme_font_override("font", WorkspaceTheme.mono_font())
+		spin.get_line_edit().add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+		spin.get_line_edit().alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		return spin
 
 	func _make_curve_option(control_name: String) -> OptionButton:
 		var opt := OptionButton.new()
 		opt.name = control_name
 		opt.focus_mode = Control.FOCUS_NONE
-		opt.custom_minimum_size = Vector2(88, 26)
+		opt.custom_minimum_size = Vector2(88, 24)
 		opt.add_item("线性", Rule.BlendCurve.LINEAR)
 		opt.add_item("平滑", Rule.BlendCurve.SMOOTH)
 		opt.add_item("缓入", Rule.BlendCurve.EASE_IN)
@@ -1195,10 +1486,9 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_sync_view_mode_ui()
 		if _view_mode == VIEW_MATRIX:
 			_rebuild_matrix()
-			_sync_cell_inspector()
 		else:
 			_rebuild_rule_tree()
-			_sync_rule_editor()
+		_sync_rule_editor()
 
 	func focus_context(
 		visual_profile: VisualProfile = null,
@@ -1255,12 +1545,10 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		if target_idx < 0:
 			target_idx = 0
 		_select_target(target_idx)
-		# Attach fsm if caller supplied a fresher draft
 		if fsm != null and _current_target.get("fsm") == null:
 			_current_target["fsm"] = fsm
 			_rebuild_animation_catalog()
 			_rebuild_current_view()
-		# Focus requested (from_key -> to_key) pair
 		var norm_from := Rule.normalize_key(from_key)
 		var norm_to := Rule.normalize_key(to_key)
 		if not norm_from.is_empty() or not norm_to.is_empty():
@@ -1268,7 +1556,6 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_selected_pair_to = norm_to
 			_selected_rule_index = _find_rule_index(norm_from, norm_to)
 			if _selected_rule_index < 0 and _view_mode == VIEW_LIST:
-				# Check if any wildcard rule matches, otherwise keep selection on pair for matrix/preview
 				var resolved := _resolve_for_current(norm_from, norm_to)
 				var mf := StringName(resolved.get("matched_from", &""))
 				var mt := StringName(resolved.get("matched_to", &""))
@@ -1304,7 +1591,6 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		if _is_global_mode:
 			Resolver.reload_global_config()
 		else:
-			# Refresh cached resource in ResourceLoader & update bound visual_profile
 			var vp: VisualProfile = _current_target.get("visual_profile") as VisualProfile
 			if vp != null and vp.animation_blend_config != null and vp.animation_blend_config != _config:
 				_copy_config_into(_config, vp.animation_blend_config)
@@ -1324,6 +1610,10 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_select_target(_selected_target_index, true)
 			_set_status("已重新加载：%s" % (_config_path if not _config_path.is_empty() else "全局默认"))
 
+	func _on_refresh_and_reload_pressed() -> void:
+		_rebuild_animation_catalog(true)
+		reload_current()
+
 	func refresh_targets(select_default: bool = false) -> void:
 		_ensure_ui()
 		var prev_scene := String(_current_target.get("scene_path", ""))
@@ -1333,10 +1623,9 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_targets.clear()
 		_preview_targets.clear()
 
-		# Entry 0: Global default table
 		_targets.append({
 			"kind": &"global",
-			"label": "项目全局默认 (%s)" % Resolver.GLOBAL_CONFIG_PATH,
+			"label": "项目全局默认 (%s)" % Resolver.GLOBAL_CONFIG_PATH.get_file(),
 			"scene_path": "",
 			"node_path": NodePath("."),
 			"config_path": Resolver.GLOBAL_CONFIG_PATH,
@@ -1345,14 +1634,12 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			"display_name": "项目全局默认",
 		})
 
-		# Auto-discover PXEntityPrefab scenes
 		var prefab_entries := _discover_prefab_targets()
 		for entry in prefab_entries:
 			_targets.append(entry)
 			if entry.get("visual_profile") is VisualProfile and (entry.get("visual_profile") as VisualProfile).visual_scene != null:
 				_preview_targets.append(entry)
 
-		# Keep custom standalone file entry if previously selected
 		if prev_kind == &"file" and not prev_config.is_empty() and ResourceLoader.exists(prev_config):
 			var already_present := false
 			for e in _targets:
@@ -1362,7 +1649,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			if not already_present:
 				_targets.append({
 					"kind": &"file",
-					"label": "自定义融合表 (%s)" % prev_config.get_file(),
+					"label": prev_config.get_file(),
 					"scene_path": "",
 					"node_path": NodePath("."),
 					"config_path": prev_config,
@@ -1428,7 +1715,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			if vp != null:
 				vp.animation_blend_config = cfg
 		_current_target["config_path"] = path
-		_current_target["label"] = "%s (%s)" % [String(_current_target.get("display_name", "角色")), path.get_file()]
+		_current_target["label"] = path.get_file()
 		if _selected_target_index >= 0 and _selected_target_index < _targets.size():
 			_targets[_selected_target_index] = _current_target
 		_rebuild_target_option()
@@ -1527,11 +1814,17 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_was_playing_before_suspend = false
 
 	func prepare_for_reparent() -> void:
-		for opt in [_target_option, _default_curve_option, _rule_from_option, _rule_to_option,
-				_rule_curve_option, _cell_curve_option, _preview_char_option,
+		for opt in [_target_option, _default_curve_option, _rule_curve_option, _preview_char_option,
 				_preview_sample_from_option, _preview_sample_to_option]:
 			if is_instance_valid(opt):
 				opt.get_popup().hide()
+		for mbtn in [_add_rule_menu_btn, _rule_from_menu, _rule_to_menu]:
+			if is_instance_valid(mbtn):
+				mbtn.get_popup().hide()
+		if is_instance_valid(_default_popup):
+			_default_popup.hide()
+		if is_instance_valid(_custom_curve_popup):
+			_custom_curve_popup.hide()
 		_reclaim_dialogs()
 		if is_instance_valid(_main_split):
 			_saved_split_offset = _main_split.split_offset
@@ -1600,10 +1893,10 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			var cfg_path := ""
 			if vp != null and vp.animation_blend_config != null:
 				cfg_path = vp.animation_blend_config.resource_path
-			var suffix := cfg_path.get_file() if not cfg_path.is_empty() else "未绑定融合表"
+			var disp_label := cfg_path.get_file() if not cfg_path.is_empty() else ("%s (未绑定)" % char_name)
 			results.append({
 				"kind": &"prefab",
-				"label": "%s (%s)" % [char_name, suffix],
+				"label": disp_label,
 				"scene_path": scene_path,
 				"node_path": node_path,
 				"config_path": cfg_path,
@@ -1658,7 +1951,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 	func _add_custom_file_target(path: String, visual_profile: VisualProfile = null, fsm: Definition = null) -> void:
 		_targets.append({
 			"kind": &"file",
-			"label": "自定义融合表 (%s)" % path.get_file(),
+			"label": path.get_file(),
 			"scene_path": "",
 			"node_path": NodePath("."),
 			"config_path": path,
@@ -1679,7 +1972,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			var scene_path := String(_targets[i].get("scene_path", ""))
 			var tip := cfg_path if not cfg_path.is_empty() else "未绑定融合表"
 			if not scene_path.is_empty():
-				tip = "场景：%s\n融合表：%s" % [scene_path, tip]
+				tip = "角色：%s\n场景：%s\n融合表：%s" % [String(_targets[i].get("display_name", "")), scene_path, tip]
 			_target_option.set_item_tooltip(i, tip)
 		if _selected_target_index >= 0 and _selected_target_index < _targets.size():
 			_target_option.select(_selected_target_index)
@@ -1746,6 +2039,12 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 				_config = vp.animation_blend_config
 				_config_path = _config.resource_path
 
+		# Auto-select first rule when available for immediate live preview
+		if _config != null and not _config.rules.is_empty() and _config.rules[0] != null:
+			_selected_rule_index = 0
+			_selected_pair_from = _config.rules[0].normalized_from_key()
+			_selected_pair_to = _config.rules[0].normalized_to_key()
+
 		_set_dirty(false)
 		_sync_unbound_banner()
 		_rebuild_animation_catalog()
@@ -1753,11 +2052,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_rebuild_current_view()
 		_sync_preview_context()
 		_refresh_preview(true)
-
-		if _config == null:
-			_set_status("当前角色「%s」尚未绑定融合表，运行时将使用项目全局默认。" % String(_current_target.get("display_name", "")))
-		else:
-			_set_status("正在编辑：%s" % (_config_path if not _config_path.is_empty() else "项目全局默认"))
+		_sync_footer_summary()
 
 	func _sync_unbound_banner() -> void:
 		var is_unbound := (not _is_global_mode) and (_config == null)
@@ -1765,9 +2060,20 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		if is_unbound:
 			_unbound_label.text = "角色「%s」尚未绑定专属动画融合表（当前使用全局默认）。可新建并绑定 .tres 或绑定已有配置。" % String(_current_target.get("display_name", ""))
 		_save_btn.disabled = (_config == null)
-		_add_exact_btn.disabled = (_config == null)
-		_add_any_to_btn.disabled = (_config == null)
-		_add_from_any_btn.disabled = (_config == null)
+		if is_instance_valid(_add_rule_menu_btn):
+			_add_rule_menu_btn.disabled = (_config == null)
+
+	func _sync_footer_summary() -> void:
+		if is_instance_valid(_path_label):
+			_path_label.text = _config_path if not _config_path.is_empty() else "未绑定融合表"
+		if _config == null:
+			_set_status("当前角色「%s」尚未绑定融合表，运行时使用项目全局默认。" % String(_current_target.get("display_name", "")), false)
+			return
+		var errs := _config.validate()
+		if errs.is_empty():
+			_set_status("共 %d 条融合规则 · 无重复冲突" % _config.rules.size(), false, true)
+		else:
+			_set_status("存在 %d 项配置异常：%s" % [errs.size(), errs[0]], true)
 
 	# -------------------------------------------------------------------------
 	# Animation Catalog & FSM BlendSpace Key Collection
@@ -1808,15 +2114,8 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_all_keys.append(String(k))
 		_all_keys.sort()
 
-	func _on_refresh_animations_pressed() -> void:
-		_rebuild_animation_catalog(true)
-		_rebuild_current_view()
-		_sync_preview_context()
-		_refresh_preview(true)
-		_set_status("已刷新动画列表（共 %d 项）。" % _all_keys.size())
-
 	# -------------------------------------------------------------------------
-	# Table Default Bar
+	# Fallback Default Summary Button + On-Demand Popup
 	# -------------------------------------------------------------------------
 
 	func _sync_default_bar() -> void:
@@ -1825,35 +2124,50 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_default_override_check.visible = not _is_global_mode
 		_default_override_check.disabled = not has_cfg
 		var edit_defaults := has_cfg and (_is_global_mode or _config.use_default_override)
+
+		var eff_sec := Resolver.FALLBACK_SECONDS
+		var eff_curve := int(Resolver.FALLBACK_CURVE)
 		if has_cfg:
 			_default_override_check.set_pressed_no_signal(_config.use_default_override)
 			_default_seconds_spin.set_value_no_signal(_config.default_blend_seconds)
 			var cidx := _default_curve_option.get_item_index(int(_config.default_blend_curve))
-			_default_curve_option.select(cidx if cidx >= 0 else 1)
+			_default_curve_option.select(cidx if cidx >= 0 else 0)
 			_default_custom_curve.set_curve(_config.default_custom_curve)
 			_default_custom_curve.visible = (int(_config.default_blend_curve) == Rule.BlendCurve.CUSTOM)
+			if edit_defaults:
+				eff_sec = _config.default_blend_seconds
+				eff_curve = int(_config.default_blend_curve)
+			else:
+				var g := Resolver.global_config()
+				if g != null:
+					eff_sec = g.default_blend_seconds
+					eff_curve = int(g.default_blend_curve)
 		else:
 			var g := Resolver.global_config()
+			if g != null:
+				eff_sec = g.default_blend_seconds
+				eff_curve = int(g.default_blend_curve)
 			_default_override_check.set_pressed_no_signal(false)
-			_default_seconds_spin.set_value_no_signal(g.default_blend_seconds if g != null else Resolver.FALLBACK_SECONDS)
-			var gc := int(g.default_blend_curve) if g != null else int(Resolver.FALLBACK_CURVE)
-			var gcidx := _default_curve_option.get_item_index(gc)
-			_default_curve_option.select(gcidx if gcidx >= 0 else 1)
+			_default_seconds_spin.set_value_no_signal(eff_sec)
+			var gcidx := _default_curve_option.get_item_index(eff_curve)
+			_default_curve_option.select(gcidx if gcidx >= 0 else 0)
 			_default_custom_curve.visible = false
+
 		_default_seconds_spin.editable = edit_defaults
 		_default_curve_option.disabled = not edit_defaults
 		_default_custom_curve.set_editable(edit_defaults)
+
 		if not has_cfg:
-			_default_hint_label.text = "（未绑定角色表：穿透全局默认）"
+			_default_hint_label.text = "未绑定角色表：运行时自动穿透至项目全局默认。"
 		elif _is_global_mode:
-			_default_hint_label.text = "（全局兜底默认值，始终生效）"
+			_default_hint_label.text = "项目全局兜底默认值，所有未命中显式/通配规则的过渡均采用此值。"
 		elif _config.use_default_override:
-			_default_hint_label.text = "（已覆写：未命中规则时使用此默认，不再穿透全局）"
+			_default_hint_label.text = "已启用表覆写：未命中规则时使用此默认，不再穿透全局。"
 		else:
-			var g := Resolver.global_config()
-			var gsec := g.default_blend_seconds if g != null else Resolver.FALLBACK_SECONDS
-			var gcurve := Rule.curve_name(int(g.default_blend_curve)) if g != null else Rule.curve_name(int(Resolver.FALLBACK_CURVE))
-			_default_hint_label.text = "（未覆写：未命中时穿透全局 %.2fs · %s）" % [gsec, gcurve]
+			_default_hint_label.text = "未覆写：未命中规则时穿透至全局默认（%.2fs · %s）。" % [eff_sec, Rule.curve_name(eff_curve)]
+
+		if is_instance_valid(_default_summary_btn):
+			_default_summary_btn.text = "默认兜底: %.2fs · %s ▾" % [eff_sec, Rule.curve_name(eff_curve)]
 		_syncing_ui = false
 
 	func _on_default_override_toggled(pressed: bool) -> void:
@@ -1864,7 +2178,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_sync_default_bar()
 		if _view_mode == VIEW_MATRIX:
 			_rebuild_matrix()
-			_sync_cell_inspector()
+		_sync_rule_editor()
 		_refresh_preview(false)
 
 	func _on_default_seconds_changed(value: float) -> void:
@@ -1872,9 +2186,10 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			return
 		_config.default_blend_seconds = maxf(0.0, value)
 		_mark_config_modified()
+		_sync_default_bar()
 		if _view_mode == VIEW_MATRIX:
 			_rebuild_matrix()
-			_sync_cell_inspector()
+		_sync_rule_editor()
 		_refresh_preview(false)
 
 	func _on_default_curve_selected(index: int) -> void:
@@ -1888,7 +2203,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_sync_default_bar()
 		if _view_mode == VIEW_MATRIX:
 			_rebuild_matrix()
-			_sync_cell_inspector()
+		_sync_rule_editor()
 		_refresh_preview(false)
 
 	func _on_default_custom_curve_modified(curve: Curve) -> void:
@@ -1918,13 +2233,12 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 	func _rebuild_current_view() -> void:
 		if _view_mode == VIEW_MATRIX:
 			_rebuild_matrix()
-			_sync_cell_inspector()
 		else:
 			_rebuild_rule_tree()
-			_sync_rule_editor()
+		_sync_rule_editor()
 
 	# -------------------------------------------------------------------------
-	# View 1: Rule List
+	# View 1: Full-Height Rule List
 	# -------------------------------------------------------------------------
 
 	func _rule_type_label(rule: Rule) -> String:
@@ -1940,7 +2254,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 	func _key_display(key: StringName) -> String:
 		var n := Rule.normalize_key(key)
-		return "* (任意)" if n.is_empty() else String(n)
+		return "*" if n.is_empty() else String(n)
 
 	func _rebuild_rule_tree(fallback_visible_row: int = -1) -> void:
 		_rule_tree.clear()
@@ -1954,24 +2268,35 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			var rule := _config.rules[i]
 			if rule == null:
 				continue
-			var from_disp := _key_display(rule.from_key)
-			var to_disp := _key_display(rule.to_key)
+			var from_disp := _short_key_name(rule.normalized_from_key())
+			var to_disp := _short_key_name(rule.normalized_to_key())
 			var type_lbl := _rule_type_label(rule)
 			if not _search_text.is_empty():
-				var hay := ("%s %s %s" % [from_disp, to_disp, type_lbl]).to_lower()
+				var hay := ("%s %s %s %s %s" % [String(rule.from_key), String(rule.to_key), from_disp, to_disp, type_lbl]).to_lower()
 				if not hay.contains(_search_text):
 					continue
 			var item := _rule_tree.create_item(root)
 			item.set_text(0, from_disp)
 			item.set_text(1, to_disp)
-			item.set_text(2, type_lbl)
-			item.set_text(3, "%.2fs" % rule.blend_seconds)
-			item.set_text(4, Rule.curve_name(int(rule.blend_curve)))
+			item.set_text(2, "%.2fs" % rule.blend_seconds)
+			item.set_text(3, Rule.curve_name(int(rule.blend_curve)))
+			item.set_cell_mode(4, TreeItem.CELL_MODE_CUSTOM)
+			item.set_custom_draw_callback(4, _draw_rule_type_pill)
 			item.set_metadata(0, i)
-			if rule.is_wildcard_from() or rule.is_wildcard_to():
-				item.set_custom_color(2, WorkspaceTheme.AMBER)
-			else:
-				item.set_custom_color(2, WorkspaceTheme.ACCENT_GLOW)
+			item.set_metadata(3, rule.is_wildcard_from() or rule.is_wildcard_to())
+			item.set_metadata(4, type_lbl)
+			item.set_tooltip_text(0, String(rule.from_key) if not rule.is_wildcard_from() else "* (任意源动画)")
+			item.set_tooltip_text(1, String(rule.to_key) if not rule.is_wildcard_to() else "* (任意目标动画)")
+			item.set_custom_font(2, WorkspaceTheme.mono_font())
+			item.set_custom_font_size(2, WorkspaceTheme.FONT_CAPTION)
+			item.set_custom_color(2, WorkspaceTheme.TEXT if i == _selected_rule_index else WorkspaceTheme.TEXT_SECONDARY)
+			item.set_custom_color(3, WorkspaceTheme.TEXT if i == _selected_rule_index else WorkspaceTheme.TEXT_SECONDARY)
+			if rule.is_wildcard_from():
+				item.set_custom_color(0, WorkspaceTheme.AMBER)
+			if rule.is_wildcard_to():
+				item.set_custom_color(1, WorkspaceTheme.AMBER)
+			elif i == _selected_rule_index:
+				item.set_custom_color(1, WorkspaceTheme.ACCENT)
 			visible_items.append(item)
 			if i == _selected_rule_index:
 				selected_item = item
@@ -2006,66 +2331,109 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_sync_rule_editor()
 		_refresh_preview(true)
 
+	# -------------------------------------------------------------------------
+	# Unified Right Workbench Sync (drives both List & Matrix!)
+	# -------------------------------------------------------------------------
+
+	func _active_explicit_rule() -> Rule:
+		if _config == null:
+			return null
+		if _view_mode == VIEW_LIST:
+			if _selected_rule_index >= 0 and _selected_rule_index < _config.rules.size():
+				return _config.rules[_selected_rule_index]
+			return null
+		return _config.find_rule(_selected_pair_from, _selected_pair_to)
+
 	func _sync_rule_editor() -> void:
 		_syncing_ui = true
-		var has_rule := (_config != null and _selected_rule_index >= 0 and _selected_rule_index < _config.rules.size() and _config.rules[_selected_rule_index] != null)
-		_rule_editor_card.visible = (_config != null)
-		_rule_from_option.disabled = not has_rule
-		_rule_from_edit.editable = has_rule
-		_rule_to_option.disabled = not has_rule
-		_rule_to_edit.editable = has_rule
-		_rule_seconds_spin.editable = has_rule
-		_rule_curve_option.disabled = not has_rule
-		_rule_custom_curve.set_editable(has_rule)
-		_rule_duplicate_panel.visible = false
+		_populate_rule_key_menus()
+		var has_cfg := (_config != null)
+		var explicit := _active_explicit_rule()
+		var is_list := (_view_mode == VIEW_LIST)
+		var can_edit_keys := has_cfg and is_list and (explicit != null)
+		var can_edit_params := has_cfg and (explicit != null or not is_list)
 
-		_populate_rule_key_options()
+		_rule_from_edit.editable = can_edit_keys
+		_rule_to_edit.editable = can_edit_keys
+		_rule_from_menu.disabled = not can_edit_keys
+		_rule_to_menu.disabled = not can_edit_keys
+		_rule_seconds_spin.editable = can_edit_params
+		_rule_curve_option.disabled = not can_edit_params
+		for pbtn in _duration_preset_btns:
+			pbtn.disabled = not can_edit_params
+		for mode_id in _curve_thumb_btns:
+			var tbtn: _CurveThumbButton = _curve_thumb_btns[mode_id]
+			tbtn.disabled = not can_edit_params
+		_rule_custom_curve.set_editable(can_edit_params)
 
-		if not has_rule:
-			_rule_from_edit.text = ""
-			_rule_to_edit.text = ""
-			_rule_seconds_spin.set_value_no_signal(0.1)
-			_rule_curve_option.select(1)
-			_rule_custom_curve.visible = false
-			_syncing_ui = false
-			return
+		var disp_from := _selected_pair_from
+		var disp_to := _selected_pair_to
+		var resolved := _resolve_for_current(disp_from, disp_to)
+		var sec := float(resolved.get("blend_seconds", Resolver.FALLBACK_SECONDS))
+		var curve_mode := int(resolved.get("blend_curve", Resolver.FALLBACK_CURVE))
+		var custom_c: Curve = resolved.get("custom_curve", null) as Curve
 
-		var rule := _config.rules[_selected_rule_index]
-		var fn := rule.normalized_from_key()
-		var tn := rule.normalized_to_key()
-		_select_key_in_option(_rule_from_option, fn)
-		_select_key_in_option(_rule_to_option, tn)
-		_rule_from_edit.text = "*" if fn.is_empty() else String(fn)
-		_rule_to_edit.text = "*" if tn.is_empty() else String(tn)
-		_rule_seconds_spin.set_value_no_signal(rule.blend_seconds)
-		var cidx := _rule_curve_option.get_item_index(int(rule.blend_curve))
-		_rule_curve_option.select(cidx if cidx >= 0 else 1)
-		_rule_custom_curve.set_curve(rule.custom_curve)
-		_rule_custom_curve.visible = (int(rule.blend_curve) == Rule.BlendCurve.CUSTOM)
+		if explicit != null:
+			disp_from = explicit.normalized_from_key()
+			disp_to = explicit.normalized_to_key()
+			sec = explicit.blend_seconds
+			curve_mode = int(explicit.blend_curve)
+			custom_c = explicit.custom_curve
+
+		_rule_from_edit.text = "*" if disp_from.is_empty() else String(disp_from)
+		_rule_to_edit.text = "*" if disp_to.is_empty() else String(disp_to)
+		_rule_seconds_spin.set_value_no_signal(sec)
+		var cidx := _rule_curve_option.get_item_index(curve_mode)
+		_rule_curve_option.select(cidx if cidx >= 0 else 0)
+		_rule_custom_curve.set_curve(custom_c)
+
+		for i in range(DURATION_PRESETS.size()):
+			if i < _duration_preset_btns.size():
+				_style_preset_chip(_duration_preset_btns[i], can_edit_params and absf(sec - float(DURATION_PRESETS[i])) < 0.002)
+
+		for mode_id in _curve_thumb_btns:
+			var tbtn: _CurveThumbButton = _curve_thumb_btns[mode_id]
+			if mode_id == Rule.BlendCurve.CUSTOM:
+				tbtn.custom_curve = custom_c
+			tbtn.is_active = can_edit_params and (mode_id == curve_mode)
+			tbtn.queue_redraw()
+
+		# Header rule type badge + quick matrix cell create/remove actions
+		_cell_create_btn.visible = (not is_list) and has_cfg and (explicit == null)
+		_cell_delete_btn.visible = (not is_list) and has_cfg and (explicit != null)
+		if explicit != null:
+			if explicit.is_wildcard_from() or explicit.is_wildcard_to():
+				_set_type_badge(_rule_type_label(explicit), WorkspaceTheme.WARNING_SOFT, WorkspaceTheme.AMBER)
+			else:
+				_set_type_badge("精确规则", WorkspaceTheme.SUCCESS_SOFT, WorkspaceTheme.SUCCESS)
+		else:
+			var src_tag := _short_source_tag(StringName(resolved.get("source", &"")))
+			if src_tag.is_empty():
+				src_tag = "默认兜底"
+			elif src_tag in ["表默认", "全局", "内置"]:
+				src_tag = "默认兜底"
+			else:
+				src_tag = "继承 · " + src_tag
+			_set_type_badge(src_tag, WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.TEXT_SECONDARY)
 
 		_sync_duplicate_warning()
 		_syncing_ui = false
 
-	func _populate_rule_key_options() -> void:
+	func _populate_rule_key_menus() -> void:
 		_rule_editor_keys.clear()
 		_rule_editor_keys.append(&"")
 		for k in _all_keys:
 			_rule_editor_keys.append(StringName(k))
-		for opt in [_rule_from_option, _rule_to_option]:
-			opt.clear()
-			opt.add_item("* (任意)", 0)
+		for mbtn: MenuButton in [_rule_from_menu, _rule_to_menu]:
+			if not is_instance_valid(mbtn):
+				continue
+			var pop: PopupMenu = mbtn.get_popup()
+			pop.clear()
+			pop.add_item("* (任意)", 0)
 			for i in range(1, _rule_editor_keys.size()):
 				var key := _rule_editor_keys[i]
 				var suffix := " [2D混合]" if _blend_spaces_by_key.has(key) else ""
-				opt.add_item(String(key) + suffix, i)
-
-	func _select_key_in_option(opt: OptionButton, key: StringName) -> void:
-		var idx := _rule_editor_keys.find(key)
-		if idx >= 0:
-			opt.select(idx)
-		else:
-			opt.add_item(String(key) + " (自定义)", opt.item_count)
-			opt.select(opt.item_count - 1)
+				pop.add_item(String(key) + suffix, i)
 
 	func _sync_duplicate_warning() -> void:
 		if _config == null or _selected_rule_index < 0 or _selected_rule_index >= _config.rules.size():
@@ -2082,10 +2450,16 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			if r != null and r.normalized_from_key() == fn and r.normalized_to_key() == tn:
 				count += 1
 		if count > 1:
-			_rule_duplicate_label.text = "警告：存在 %d 条重复的规则「%s → %s」，保存前请删除或修改重复项。" % [count, _key_display(fn), _key_display(tn)]
+			_rule_duplicate_label.text = "警告：存在 %d 条重复规则「%s → %s」，保存前请删除或修改重复项。" % [count, _key_display(fn), _key_display(tn)]
 			_rule_duplicate_panel.visible = true
 		else:
 			_rule_duplicate_panel.visible = false
+
+	func _on_add_rule_menu_id_pressed(id: int) -> void:
+		match id:
+			0: _add_new_rule(&"exact")
+			1: _add_new_rule(&"any_to")
+			2: _add_new_rule(&"from_any")
 
 	func _add_new_rule(mode: StringName) -> void:
 		if _config == null:
@@ -2103,17 +2477,17 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			&"from_any":
 				rule.from_key = first_key
 				rule.to_key = &""
-		rule.blend_seconds = 0.2
-		rule.blend_curve = Rule.BlendCurve.SMOOTH
+		rule.blend_seconds = 0.12
+		rule.blend_curve = Rule.BlendCurve.LINEAR
 		_config.rules.append(rule)
 		_selected_rule_index = _config.rules.size() - 1
 		_selected_pair_from = rule.normalized_from_key()
 		_selected_pair_to = rule.normalized_to_key()
 		_mark_config_modified()
 		_rebuild_animation_catalog()
-		_rebuild_rule_tree()
-		_sync_rule_editor()
+		_rebuild_current_view()
 		_refresh_preview(true)
+		_sync_footer_summary()
 
 	func _visible_row_index_for_rule(rule_index: int) -> int:
 		var root := _rule_tree.get_root()
@@ -2129,7 +2503,12 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		return -1
 
 	func _delete_selected_rule() -> void:
-		if _config == null or _selected_rule_index < 0 or _selected_rule_index >= _config.rules.size():
+		if _config == null:
+			return
+		if _view_mode == VIEW_MATRIX:
+			_on_cell_delete_rule_pressed()
+			return
+		if _selected_rule_index < 0 or _selected_rule_index >= _config.rules.size():
 			return
 		var prev_visible_row := _visible_row_index_for_rule(_selected_rule_index)
 		_config.rules.remove_at(_selected_rule_index)
@@ -2144,20 +2523,19 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_selected_pair_to = &""
 		_sync_rule_editor()
 		_refresh_preview(true)
+		_sync_footer_summary()
 
 	func _on_rule_key_option_selected(is_from: bool, index: int) -> void:
 		if _syncing_ui or _config == null or _selected_rule_index < 0 or _selected_rule_index >= _config.rules.size():
 			return
 		if index < 0 or index >= _rule_editor_keys.size():
 			return
-		var key := _rule_editor_keys[index]
-		_apply_rule_key(is_from, key)
+		_apply_rule_key(is_from, _rule_editor_keys[index])
 
 	func _on_rule_key_text_committed(is_from: bool, text: String) -> void:
 		if _syncing_ui or _config == null or _selected_rule_index < 0 or _selected_rule_index >= _config.rules.size():
 			return
-		var key := Rule.normalize_key(StringName(text))
-		_apply_rule_key(is_from, key)
+		_apply_rule_key(is_from, Rule.normalize_key(StringName(text)))
 
 	func _apply_rule_key(is_from: bool, key: StringName) -> void:
 		var rule := _config.rules[_selected_rule_index]
@@ -2175,25 +2553,67 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_selected_pair_to = key
 		_mark_config_modified()
 		_rebuild_animation_catalog()
-		_rebuild_rule_tree()
-		_sync_rule_editor()
+		_rebuild_current_view()
 		_refresh_preview(true)
+		_sync_footer_summary()
+
+	func _editable_rule_for_bottom_bar() -> Rule:
+		if _config == null:
+			return null
+		if _view_mode == VIEW_MATRIX:
+			return _ensure_cell_explicit_rule()
+		if _selected_rule_index >= 0 and _selected_rule_index < _config.rules.size():
+			return _config.rules[_selected_rule_index]
+		return null
+
+	func _on_duration_preset_pressed(seconds: float) -> void:
+		if _config == null:
+			return
+		_rule_seconds_spin.set_value_no_signal(seconds)
+		_on_rule_seconds_changed(seconds)
 
 	func _on_rule_seconds_changed(value: float) -> void:
-		if _syncing_ui or _config == null or _selected_rule_index < 0 or _selected_rule_index >= _config.rules.size():
+		if _syncing_ui or _config == null:
 			return
-		var rule := _config.rules[_selected_rule_index]
+		var rule := _editable_rule_for_bottom_bar()
 		if rule == null:
 			return
 		rule.blend_seconds = maxf(0.0, value)
 		_mark_config_modified()
-		_rebuild_rule_tree()
+		if _view_mode == VIEW_MATRIX:
+			_refresh_matrix_styles()
+		else:
+			_rebuild_rule_tree()
+		_sync_rule_editor()
 		_refresh_preview(false)
 
-	func _on_rule_curve_selected(index: int) -> void:
-		if _syncing_ui or _config == null or _selected_rule_index < 0 or _selected_rule_index >= _config.rules.size():
+	func _on_curve_thumb_pressed(curve_id: int) -> void:
+		if _config == null:
 			return
-		var rule := _config.rules[_selected_rule_index]
+		var idx := _rule_curve_option.get_item_index(curve_id)
+		if idx >= 0:
+			_on_rule_curve_selected(idx)
+		if curve_id == Rule.BlendCurve.CUSTOM:
+			_open_custom_curve_popup()
+
+	func _open_custom_curve_popup() -> void:
+		if not is_instance_valid(_custom_curve_popup) or not _curve_thumb_btns.has(Rule.BlendCurve.CUSTOM):
+			return
+		var btn: Button = _curve_thumb_btns[Rule.BlendCurve.CUSTOM]
+		if not is_instance_valid(btn) or not btn.is_visible_in_tree():
+			return
+		var rect: Rect2 = btn.get_screen_rect()
+		_custom_curve_popup.reset_size()
+		var min_sz := _custom_curve_popup.get_contents_minimum_size()
+		var pop_w := maxi(272, int(min_sz.x) + 24)
+		var pop_h := maxi(136, int(min_sz.y) + 20)
+		var pos := Vector2i(int(rect.end.x) - pop_w, int(rect.position.y) - pop_h - 6)
+		_custom_curve_popup.popup(Rect2i(pos, Vector2i(pop_w, pop_h)))
+
+	func _on_rule_curve_selected(index: int) -> void:
+		if _syncing_ui or _config == null:
+			return
+		var rule := _editable_rule_for_bottom_bar()
 		if rule == null:
 			return
 		var curve_id := _rule_curve_option.get_item_id(index)
@@ -2201,22 +2621,29 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		if curve_id == Rule.BlendCurve.CUSTOM and rule.custom_curve == null:
 			rule.custom_curve = _CustomCurveWidget.make_default_curve()
 		_mark_config_modified()
-		_rebuild_rule_tree()
+		if _view_mode == VIEW_MATRIX:
+			_refresh_matrix_styles()
+		else:
+			_rebuild_rule_tree()
 		_sync_rule_editor()
 		_refresh_preview(false)
 
 	func _on_rule_custom_curve_modified(curve: Curve) -> void:
-		if _syncing_ui or _config == null or _selected_rule_index < 0 or _selected_rule_index >= _config.rules.size():
+		if _syncing_ui or _config == null:
 			return
-		var rule := _config.rules[_selected_rule_index]
+		var rule := _editable_rule_for_bottom_bar()
 		if rule == null:
 			return
 		rule.custom_curve = curve
 		_mark_config_modified()
+		if _curve_thumb_btns.has(Rule.BlendCurve.CUSTOM):
+			var tbtn: _CurveThumbButton = _curve_thumb_btns[Rule.BlendCurve.CUSTOM]
+			tbtn.custom_curve = curve
+			tbtn.queue_redraw()
 		_refresh_preview(false)
 
 	# -------------------------------------------------------------------------
-	# View 2: N×N Matrix
+	# View 2: Full-Height N×N Matrix (drives unified right workbench)
 	# -------------------------------------------------------------------------
 
 	func _short_source_tag(source: StringName) -> String:
@@ -2236,7 +2663,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 	func _short_key_name(key: StringName) -> String:
 		if key.is_empty():
-			return "* (任意)"
+			return "*"
 		var s := String(key)
 		var slash := s.rfind("/")
 		if slash >= 0 and slash < s.length() - 1:
@@ -2268,22 +2695,20 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 		_matrix_grid.columns = keys.size() + 1
 
-		# Corner header
 		var corner := Label.new()
 		corner.text = "From ↓ \\ To →"
 		corner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		corner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		corner.theme_type_variation = "TimelineMutedLabel"
-		corner.custom_minimum_size = Vector2(118, 34)
+		corner.custom_minimum_size = Vector2(112, 32)
 		_matrix_grid.add_child(corner)
 
-		# Column headers (To)
 		for to_key in keys:
 			var col_hdr := PanelContainer.new()
-			col_hdr.custom_minimum_size = Vector2(88, 34)
-			col_hdr.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.HEADER, WorkspaceTheme.BORDER_SUBTLE, 3, Vector2(4, 3)))
+			col_hdr.custom_minimum_size = Vector2(84, 32)
+			col_hdr.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, 3, Vector2(4, 3)))
 			var lbl := Label.new()
-			lbl.text = _short_key_name(to_key)
+			lbl.text = "* (任意)" if to_key.is_empty() else _short_key_name(to_key)
 			lbl.tooltip_text = "目标 (To): %s" % _key_display(to_key)
 			lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -2292,13 +2717,12 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			col_hdr.add_child(lbl)
 			_matrix_grid.add_child(col_hdr)
 
-		# Rows (From)
 		for from_key in keys:
 			var row_hdr := PanelContainer.new()
-			row_hdr.custom_minimum_size = Vector2(118, 42)
-			row_hdr.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.HEADER, WorkspaceTheme.BORDER_SUBTLE, 3, Vector2(6, 3)))
+			row_hdr.custom_minimum_size = Vector2(112, 40)
+			row_hdr.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, 3, Vector2(6, 3)))
 			var rlbl := Label.new()
-			rlbl.text = _short_key_name(from_key)
+			rlbl.text = "* (任意)" if from_key.is_empty() else _short_key_name(from_key)
 			rlbl.tooltip_text = "源 (From): %s" % _key_display(from_key)
 			rlbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 			rlbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -2308,7 +2732,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 			for to_key in keys:
 				var cell_btn := Button.new()
-				cell_btn.custom_minimum_size = Vector2(88, 42)
+				cell_btn.custom_minimum_size = Vector2(84, 40)
 				cell_btn.focus_mode = Control.FOCUS_NONE
 				cell_btn.add_theme_font_size_override("font_size", 11)
 				_style_matrix_cell(cell_btn, from_key, to_key)
@@ -2328,18 +2752,18 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 		if explicit != null:
 			btn.text = "%.2fs\n%s" % [explicit.blend_seconds, Rule.curve_name(int(explicit.blend_curve))]
-			var bg := Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.34 if is_selected else 0.22)
-			var border := WorkspaceTheme.ACCENT_GLOW if is_selected else Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.65)
+			var bg := WorkspaceTheme.ACCENT_FILL if is_selected else WorkspaceTheme.ACCENT_BG
+			var border := WorkspaceTheme.ACCENT_GLOW if is_selected else Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.55)
 			btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(bg, border, 4, Vector2(4, 2), 2 if is_selected else 1))
-			btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.38), WorkspaceTheme.ACCENT_GLOW, 4, Vector2(4, 2)))
-			btn.add_theme_color_override("font_color", Color("ffffff"))
+			btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL, WorkspaceTheme.ACCENT_GLOW, 4, Vector2(4, 2)))
+			btn.add_theme_color_override("font_color", Color.WHITE if is_selected else WorkspaceTheme.TEXT)
 		else:
 			btn.text = "%.2fs\n%s" % [sec, src_tag]
-			var bg := WorkspaceTheme.SURFACE_ELEVATED if is_selected else WorkspaceTheme.BG_DEEP
+			var bg := WorkspaceTheme.SURFACE_ELEVATED if is_selected else WorkspaceTheme.INPUT_BG
 			var border := WorkspaceTheme.ACCENT if is_selected else WorkspaceTheme.BORDER_SUBTLE
 			btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(bg, border, 4, Vector2(4, 2), 2 if is_selected else 1))
 			btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_STRONG, 4, Vector2(4, 2)))
-			btn.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY if is_selected else WorkspaceTheme.MUTED)
+			btn.add_theme_color_override("font_color", WorkspaceTheme.TEXT if is_selected else WorkspaceTheme.MUTED)
 
 		btn.tooltip_text = "%s → %s\n生效：%.3fs · %s\n来源：%s%s" % [
 			_key_display(from_key),
@@ -2347,7 +2771,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			sec,
 			curve_lbl,
 			src_label,
-			"\n（已配置专属显式规则）" if explicit != null else "\n（继承值；点击可创建专属规则）",
+			"\n（已配置专属显式规则）" if explicit != null else "\n（继承值；点击右侧可调整或创建专属规则）",
 		]
 
 	func _on_matrix_cell_clicked(from_key: StringName, to_key: StringName) -> void:
@@ -2362,32 +2786,8 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		var next_pair := _pair_key(from_key, to_key)
 		if _matrix_cells.has(next_pair) and is_instance_valid(_matrix_cells[next_pair]):
 			_style_matrix_cell(_matrix_cells[next_pair], from_key, to_key)
-		_sync_cell_inspector()
+		_sync_rule_editor()
 		_refresh_preview(true)
-
-	func _sync_cell_inspector() -> void:
-		_syncing_ui = true
-		var has_cfg := (_config != null)
-		var explicit: Rule = _config.find_rule(_selected_pair_from, _selected_pair_to) if has_cfg else null
-		var resolved := _resolve_for_current(_selected_pair_from, _selected_pair_to)
-		var sec := float(resolved.get("blend_seconds", Resolver.FALLBACK_SECONDS))
-		var curve_mode := int(resolved.get("blend_curve", Resolver.FALLBACK_CURVE))
-		var custom_c: Curve = resolved.get("custom_curve", null) as Curve
-
-		_cell_title_label.text = "%s  →  %s" % [_key_display(_selected_pair_from), _key_display(_selected_pair_to)]
-		_cell_source_label.text = "来源：%s" % String(resolved.get("source_label", ""))
-		_cell_seconds_spin.editable = has_cfg
-		_cell_curve_option.disabled = not has_cfg
-		_cell_seconds_spin.set_value_no_signal(explicit.blend_seconds if explicit != null else sec)
-		var display_curve := int(explicit.blend_curve) if explicit != null else curve_mode
-		var cidx := _cell_curve_option.get_item_index(display_curve)
-		_cell_curve_option.select(cidx if cidx >= 0 else 1)
-		_cell_custom_curve.set_curve(explicit.custom_curve if explicit != null else custom_c)
-		_cell_custom_curve.visible = (display_curve == Rule.BlendCurve.CUSTOM)
-		_cell_custom_curve.set_editable(has_cfg)
-		_cell_create_btn.visible = has_cfg and (explicit == null)
-		_cell_delete_btn.visible = has_cfg and (explicit != null)
-		_syncing_ui = false
 
 	func _ensure_cell_explicit_rule() -> Rule:
 		if _config == null:
@@ -2412,8 +2812,9 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_ensure_cell_explicit_rule()
 		_mark_config_modified()
 		_refresh_matrix_styles()
-		_sync_cell_inspector()
+		_sync_rule_editor()
 		_refresh_preview(false)
+		_sync_footer_summary()
 
 	func _on_cell_delete_rule_pressed() -> void:
 		if _config == null:
@@ -2422,45 +2823,9 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_selected_rule_index = -1
 			_mark_config_modified()
 			_refresh_matrix_styles()
-			_sync_cell_inspector()
+			_sync_rule_editor()
 			_refresh_preview(false)
-
-	func _on_cell_seconds_changed(value: float) -> void:
-		if _syncing_ui or _config == null:
-			return
-		var rule := _ensure_cell_explicit_rule()
-		if rule == null:
-			return
-		rule.blend_seconds = maxf(0.0, value)
-		_mark_config_modified()
-		_refresh_matrix_styles()
-		_sync_cell_inspector()
-		_refresh_preview(false)
-
-	func _on_cell_curve_selected(index: int) -> void:
-		if _syncing_ui or _config == null:
-			return
-		var rule := _ensure_cell_explicit_rule()
-		if rule == null:
-			return
-		var curve_id := _cell_curve_option.get_item_id(index)
-		rule.blend_curve = curve_id as Rule.BlendCurve
-		if curve_id == Rule.BlendCurve.CUSTOM and rule.custom_curve == null:
-			rule.custom_curve = _CustomCurveWidget.make_default_curve()
-		_mark_config_modified()
-		_refresh_matrix_styles()
-		_sync_cell_inspector()
-		_refresh_preview(false)
-
-	func _on_cell_custom_curve_modified(curve: Curve) -> void:
-		if _syncing_ui or _config == null:
-			return
-		var rule := _ensure_cell_explicit_rule()
-		if rule == null:
-			return
-		rule.custom_curve = curve
-		_mark_config_modified()
-		_refresh_preview(false)
+			_sync_footer_summary()
 
 	func _refresh_matrix_styles() -> void:
 		for pkey in _matrix_cells:
@@ -2472,7 +2837,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 				_style_matrix_cell(btn, StringName(parts[0]), StringName(parts[1]))
 
 	# -------------------------------------------------------------------------
-	# Right Pane: 3D Live Blend Preview
+	# Right Pane: 3D Live Blend Preview Engine
 	# -------------------------------------------------------------------------
 
 	func _sync_preview_context() -> void:
@@ -2554,7 +2919,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		if is_instance_valid(_preview_viewer):
 			return
 		_preview_viewer = Preview.new()
-		_preview_viewer.minimum_view_size = Vector2(220, 190)
+		_preview_viewer.minimum_view_size = Vector2(220, 200)
 		_preview_viewer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_preview_viewer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		_preview_viewport_host.add_child(_preview_viewer)
@@ -2616,15 +2981,6 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 		_preview_resolved = _resolve_for_current(effective_from, effective_to)
 		var sec := float(_preview_resolved.get("blend_seconds", Resolver.FALLBACK_SECONDS))
-		var curve_mode := int(_preview_resolved.get("blend_curve", Resolver.FALLBACK_CURVE))
-		var src_label := String(_preview_resolved.get("source_label", ""))
-		_preview_resolved_label.text = "%s → %s\n融合：%.2fs · %s  |  来源：%s" % [
-			_key_display(effective_from),
-			_key_display(effective_to),
-			sec,
-			Rule.curve_name(curve_mode),
-			src_label,
-		]
 
 		if _preview_visual == null or _preview_visual.visual_scene == null:
 			_set_preview_unavailable("未找到带 3D 模型的预览角色。")
@@ -2668,11 +3024,10 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_preview_viewer.visible = true
 		_preview_play_btn.disabled = false
 		_preview_scrubber.editable = true
-		_preview_source_frame_slider.editable = true
-		_preview_source_frame_slider.max_value = float(maxi(1, _preview_source_clip.total_frames))
+		_preview_source_frame_spin.editable = true
+		_preview_source_frame_spin.max_value = float(maxi(1, _preview_source_clip.total_frames))
 		_preview_source_frame = clampf(_preview_source_frame, 0.0, float(_preview_source_clip.total_frames))
-		_preview_source_frame_slider.set_value_no_signal(_preview_source_frame)
-		_preview_source_frame_value.text = "%d 帧" % roundi(_preview_source_frame)
+		_preview_source_frame_spin.set_value_no_signal(_preview_source_frame)
 
 		_preview_duration = maxf(_preview_target_clip.duration_seconds(), maxf(sec, 0.1))
 		_preview_scrubber.max_value = _preview_duration
@@ -2693,9 +3048,9 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_preview_coord_row.visible = false
 		_preview_play_btn.disabled = true
 		_preview_scrubber.editable = false
-		_preview_source_frame_slider.editable = false
-		_preview_progress_bar.value = 0.0
-		_preview_progress_label.text = "—"
+		_preview_source_frame_spin.editable = false
+		var sec := float(_preview_resolved.get("blend_seconds", Resolver.FALLBACK_SECONDS))
+		_preview_progress_label.text = "0.00s / %.2fs" % sec
 
 	func _sync_preview_coords() -> void:
 		_preview_source_pos = _clamp_space_pos(_preview_source_space, _preview_source_pos)
@@ -2748,9 +3103,9 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 		_preview_viewer.rig.adapter.sample(sample_time * _preview_target_clip.frames_per_second, _preview_elapsed, dst_params)
 		_preview_viewer.rig.update_visuals()
 		_preview_scrubber.set_value_no_signal(_preview_elapsed)
-		var w := clampf(float(_preview_viewer.rig.adapter.blend_weight), 0.0, 1.0)
-		_preview_progress_bar.value = w * 100.0
-		_preview_progress_label.text = "%.0f%% (%.2fs)" % [w * 100.0, _preview_elapsed]
+		var blend_sec := float(_preview_resolved.get("blend_seconds", Resolver.FALLBACK_SECONDS))
+		var shown_total := blend_sec if blend_sec > 0.001 else _preview_duration
+		_preview_progress_label.text = "%.2fs / %.2fs" % [_preview_elapsed, shown_total]
 
 	func _toggle_preview_play() -> void:
 		if not _preview_available:
@@ -2763,7 +3118,7 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 
 	func _sync_preview_play_button() -> void:
 		if is_instance_valid(_preview_play_btn):
-			_preview_play_btn.text = "暂停" if _preview_playing else "播放"
+			_preview_play_btn.text = "||" if _preview_playing else "▶"
 
 	func _process(delta: float) -> void:
 		if not is_visible_in_tree():
@@ -2963,11 +3318,17 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 			_save_btn.text = "保存 *" if _dirty else "保存"
 		dirty_changed.emit(_dirty)
 
-	func _set_status(message: String, is_error: bool = false) -> void:
-		if not is_instance_valid(_status_label):
-			return
-		_status_label.text = message
-		_status_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER if is_error else WorkspaceTheme.MUTED)
+	func _set_status(message: String, is_error: bool = false, is_ok: bool = false) -> void:
+		if is_instance_valid(_status_label):
+			_status_label.text = message
+			if is_error:
+				_status_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+			elif is_ok:
+				_status_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+			else:
+				_status_label.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+		if is_instance_valid(_status_dot):
+			_status_dot.add_theme_color_override("font_color", WorkspaceTheme.DANGER if is_error else (WorkspaceTheme.SUCCESS if is_ok else WorkspaceTheme.MUTED))
 
 
 # =============================================================================

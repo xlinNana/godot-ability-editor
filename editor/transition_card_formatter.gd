@@ -64,12 +64,12 @@ static func format_transition(edge: Resource) -> Dictionary:
 					"header_right": "",
 					"inline_badge": prio_text,
 					"paused": false,
-					"rows": [{"text": "非 · " + _format_leaf(group.children[0]), "indent": 0, "is_group": false, "bullet": false}],
+					"rows": [{"text": "! " + _format_leaf(group.children[0]), "indent": 0, "is_group": false, "bullet": false, "negated": true}],
 				}
 			var group_rows: Array[Dictionary] = []
 			if group.children.is_empty():
 				var empty_msg := "恒成立（空组合）" if group.mode == ConditionGroup.Mode.ALL else "未添加子条件"
-				group_rows.append({"text": empty_msg, "indent": 0, "is_group": false, "bullet": true})
+				group_rows.append({"text": empty_msg, "indent": 0, "is_group": false, "bullet": false, "negated": false})
 			else:
 				_append_condition_rows(group.children, 0, group_rows)
 			return {
@@ -80,19 +80,20 @@ static func format_transition(edge: Resource) -> Dictionary:
 				"paused": false,
 				"rows": group_rows,
 			}
+		var single_neg := bool(single.get("negated")) if single != null else false
 		return {
 			"has_header": false,
 			"header_left": "",
 			"header_right": "",
 			"inline_badge": prio_text,
 			"paused": false,
-			"rows": [{"text": _format_leaf(single), "indent": 0, "is_group": false, "bullet": false}],
+			"rows": [{"text": _format_leaf(single), "indent": 0, "is_group": false, "bullet": false, "negated": single_neg}],
 		}
 
 	var multi_rows: Array[Dictionary] = []
 	_append_condition_rows(rules.conditions, 0, multi_rows)
 	return {
-		"has_header": true,
+		"has_header": false,
 		"header_left": "全部满足" if rules.mode == Rules.Mode.ALL else "任一满足",
 		"header_right": prio_text,
 		"inline_badge": "",
@@ -107,16 +108,17 @@ static func _append_condition_rows(items: Array, indent: int, out_rows: Array[Di
 		if res is ConditionGroup:
 			var g := res as ConditionGroup
 			if g.mode == ConditionGroup.Mode.NOT and not g.negated and g.children.size() == 1 and not (g.children[0] is ConditionGroup):
-				out_rows.append({"text": "非 · " + _format_leaf(g.children[0]), "indent": indent, "is_group": false, "bullet": true})
+				out_rows.append({"text": "! " + _format_leaf(g.children[0]), "indent": indent, "is_group": false, "bullet": false, "negated": true})
 			else:
-				out_rows.append({"text": _group_header_text(g), "indent": indent, "is_group": true, "bullet": true})
+				out_rows.append({"text": _group_header_text(g), "indent": indent, "is_group": true, "bullet": false, "negated": g.negated})
 				if g.children.is_empty():
 					var empty_msg := "恒成立（空）" if g.mode == ConditionGroup.Mode.ALL else "未添加子条件"
-					out_rows.append({"text": empty_msg, "indent": indent + 1, "is_group": false, "bullet": true})
+					out_rows.append({"text": empty_msg, "indent": indent + 1, "is_group": false, "bullet": false, "negated": false})
 				else:
 					_append_condition_rows(g.children, indent + 1, out_rows)
 		else:
-			out_rows.append({"text": _format_leaf(res), "indent": indent, "is_group": false, "bullet": true})
+			var is_neg := bool(res.get("negated")) if res != null else false
+			out_rows.append({"text": _format_leaf(res), "indent": indent, "is_group": false, "bullet": false, "negated": is_neg})
 
 
 static func _group_header_text(group: ConditionGroup) -> String:
@@ -125,14 +127,14 @@ static func _group_header_text(group: ConditionGroup) -> String:
 		ConditionGroup.Mode.ALL: base = "全部满足"
 		ConditionGroup.Mode.ANY: base = "任一满足"
 		ConditionGroup.Mode.NOT: base = "非（不满足）"
-	return "!" + base if group.negated else base
+	return "! " + base if group.negated else base
 
 
 static func _format_leaf(condition: Resource) -> String:
 	if condition == null:
 		return "无效条件"
 	var text := _format_leaf_raw(condition)
-	return "!" + text if bool(condition.get("negated")) else text
+	return "! " + text if bool(condition.get("negated")) else text
 
 
 static func _format_leaf_raw(condition: Resource) -> String:

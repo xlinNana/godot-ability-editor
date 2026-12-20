@@ -244,14 +244,14 @@ func _ensure_ui() -> void:
 func _drawer_surface_style() -> StyleBoxFlat:
 	var style := WorkspaceTheme.surface(
 		WorkspaceTheme.DRAWER_BG,
-		WorkspaceTheme.LINE,
+		WorkspaceTheme.BORDER_STRONG,
 		WorkspaceTheme.RADIUS_LG,
 		Vector2.ZERO,
 		1,
-		14
+		16
 	)
-	style.shadow_color = Color(0.0, 0.0, 0.0, 0.52)
-	style.shadow_offset = Vector2(0, 6)
+	style.shadow_color = Color(0.0, 0.0, 0.0, 0.56)
+	style.shadow_offset = Vector2(0, 8)
 	return style
 
 
@@ -269,7 +269,7 @@ func _docked_surface_style() -> StyleBoxFlat:
 
 func _header_surface_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
-	style.bg_color = WorkspaceTheme.SURFACE_ELEVATED
+	style.bg_color = WorkspaceTheme.SURFACE
 	style.border_color = WorkspaceTheme.BORDER_SUBTLE
 	style.border_width_left = 0
 	style.border_width_right = 0

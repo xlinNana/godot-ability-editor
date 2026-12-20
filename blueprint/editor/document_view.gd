@@ -23,6 +23,8 @@ var blackboard_panel: Control
 var blackboard_home: Control
 var _standalone: bool = false
 var _reload_button: Button
+var _entity_pill: PanelContainer
+var _entity_pill_label: Label
 var _status_bar: PanelContainer
 var _status: Label
 var _status_message: String = ""
@@ -48,7 +50,7 @@ func _ready() -> void:
 	add_theme_constant_override("separation", 0)
 	_surface = WorkspaceTheme.flat_surface(WorkspaceTheme.BG)
 
-	# Top context ToolbarStrip
+	# Top context ToolbarStrip (sleek Neutral Charcoal Refined single-row bar)
 	var context_strip := PanelContainer.new()
 	context_strip.theme_type_variation = &"ToolbarStrip"
 	add_child(context_strip)
@@ -57,19 +59,15 @@ func _ready() -> void:
 	context_tools.add_theme_constant_override("separation", 6)
 	context_strip.add_child(context_tools)
 
-	var choose_context := Button.new()
-	choose_context.text = "对象配置…"
-	choose_context.theme_type_variation = &"ToolbarButton"
-	choose_context.pressed.connect(func() -> void:
-		if is_instance_valid(owner_editor): owner_editor._choose_entity_profile(document))
-	context_tools.add_child(choose_context)
-
-	var inspect_context := Button.new()
-	inspect_context.text = "配置属性"
-	inspect_context.theme_type_variation = &"ToolbarButton"
-	inspect_context.pressed.connect(func() -> void:
-		if is_instance_valid(owner_editor) and owner_editor.entity_profile != null: _inspect(owner_editor.entity_profile))
-	context_tools.add_child(inspect_context)
+	var validate_btn := Button.new()
+	validate_btn.name = "ValidateBlueprintDocButton"
+	validate_btn.text = "校验"
+	validate_btn.theme_type_variation = &"ToolbarButton"
+	validate_btn.focus_mode = Control.FOCUS_NONE
+	validate_btn.tooltip_text = "校验当前蓝图 (Ctrl+Shift+K)"
+	validate_btn.pressed.connect(func() -> void:
+		if is_instance_valid(editor): editor.validate_graph())
+	context_tools.add_child(validate_btn)
 
 	_reload_button = Button.new()
 	_reload_button.name = "ReloadBlueprintDocument"
@@ -85,13 +83,55 @@ func _ready() -> void:
 
 	context_tools.add_child(VSeparator.new())
 
+	var choose_context := Button.new()
+	choose_context.text = "对象配置…"
+	choose_context.theme_type_variation = &"ToolbarButton"
+	choose_context.focus_mode = Control.FOCUS_NONE
+	choose_context.pressed.connect(func() -> void:
+		if is_instance_valid(owner_editor): owner_editor._choose_entity_profile(document))
+	context_tools.add_child(choose_context)
+
+	var inspect_context := Button.new()
+	inspect_context.text = "配置属性"
+	inspect_context.theme_type_variation = &"ToolbarButton"
+	inspect_context.focus_mode = Control.FOCUS_NONE
+	inspect_context.pressed.connect(func() -> void:
+		if is_instance_valid(owner_editor) and owner_editor.entity_profile != null: _inspect(owner_editor.entity_profile))
+	context_tools.add_child(inspect_context)
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	context_tools.add_child(spacer)
+
+	_entity_pill = PanelContainer.new()
+	_entity_pill.name = "EntityContextPill"
+	_entity_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_entity_pill.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.BORDER_SUBTLE, Vector2(9, 3)))
+	context_tools.add_child(_entity_pill)
+
+	var pill_row := HBoxContainer.new()
+	pill_row.add_theme_constant_override("separation", 6)
+	_entity_pill.add_child(pill_row)
+
+	var pill_dot := Label.new()
+	pill_dot.text = "●"
+	pill_dot.add_theme_font_size_override("font_size", 9)
+	pill_dot.add_theme_color_override("font_color", WorkspaceTheme.ACCENT)
+	pill_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	pill_row.add_child(pill_dot)
+
+	_entity_pill_label = Label.new()
+	_entity_pill_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
+	_entity_pill_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+	pill_row.add_child(_entity_pill_label)
+
 	var context_label := Label.new()
 	context_label.name = "EntityContext"
-	context_label.theme_type_variation = &"SectionTitle"
-	context_label.add_theme_font_size_override("font_size", 12)
+	context_label.theme_type_variation = &"TimelineMutedLabel"
+	context_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_BODY)
 	context_label.clip_text = true
 	context_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	context_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	context_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	context_tools.add_child(context_label)
 
 	var split := VBoxContainer.new()
@@ -224,7 +264,21 @@ func refresh_view() -> void:
 	editor.show()
 	blackboard_panel.show()
 	var context_label := find_child("EntityContext", true, false) as Label
-	if context_label != null: context_label.text = "对象：" + owner_editor.entity_profile.display_name if owner_editor.entity_profile != null else "未选择对象配置"
+	var has_profile: bool = owner_editor.entity_profile != null
+	var prefab_file := ""
+	if owner_editor.prefab_binding != null and not owner_editor.prefab_binding.scene_path.is_empty():
+		prefab_file = owner_editor.prefab_binding.scene_path.get_file()
+	if is_instance_valid(_entity_pill) and is_instance_valid(_entity_pill_label):
+		_entity_pill.visible = has_profile or not prefab_file.is_empty()
+		if not prefab_file.is_empty():
+			_entity_pill_label.text = "实体: %s" % prefab_file
+		elif has_profile:
+			_entity_pill_label.text = "实体: %s" % owner_editor.entity_profile.display_name
+	if context_label != null:
+		if has_profile:
+			context_label.text = "%s · %s" % [owner_editor.entity_profile.display_name, "独立蓝图" if _standalone else "对象蓝图"]
+		else:
+			context_label.text = "未选择对象配置"
 	theme = WorkspaceTheme.workspace()
 	_surface.bg_color = WorkspaceTheme.BG
 	var same_graph: bool = editor.document == document
@@ -235,7 +289,7 @@ func refresh_view() -> void:
 	var context: String = document_path.get_file() if not document_path.is_empty() else document.display_name
 	editor.set_graph(document, schema, context)
 	editor._heading.tooltip_text = document_path if not document_path.is_empty() else document.display_name
-	editor.set_back_label("定位所属 FSM")
+	editor.set_back_label("返回 FSM")
 	editor._back_button.visible = not _standalone and not owner_editor.document_path.is_empty()
 	blackboard_panel.set_schema(schema)
 	var profile_path: String = owner_editor.profile_path
@@ -404,7 +458,7 @@ func _set_debug_pill_style(accent: Color) -> void:
 	if is_instance_valid(_debug_badge_pill):
 		var bg := Color(accent.r, accent.g, accent.b, 0.14)
 		var border := Color(accent.r, accent.g, accent.b, 0.38)
-		_debug_badge_pill.add_theme_stylebox_override("panel", WorkspaceTheme.pill_surface(bg, border, Vector2(9, 2)))
+		_debug_badge_pill.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(bg, border, Vector2(9, 2)))
 
 
 func set_runtime_snapshots(actors: Array, preferred_actor_key: String = "") -> void:
@@ -486,7 +540,7 @@ func _matches_runtime_actor(actor: Dictionary) -> bool:
 			if String(path_val) == document_path: return true
 	if is_instance_valid(owner_editor):
 		if owner_editor.prefab_binding != null and not owner_editor.prefab_binding.scene_path.is_empty():
-			if String(actor.get("prefab_scene", "")) == owner_editor.prefab_binding.scene_path:
+			if String(actor.get("prefab_scene", "")) == owner_editor.prefab_binding.scene_path or String(actor.get("actor_scene", "")) == owner_editor.prefab_binding.scene_path:
 				return true
 	return false
 

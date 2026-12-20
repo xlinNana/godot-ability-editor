@@ -106,7 +106,7 @@ func _ensure_ui() -> void:
 	theme = WorkspaceTheme.workspace()
 	_background = ColorRect.new()
 	_background.name = "TimelineBackground"
-	_background.color = WorkspaceTheme.BG
+	_background.color = WorkspaceTheme.BG_DEEP
 	_background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_background)
 	_background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -115,13 +115,17 @@ func _ensure_ui() -> void:
 	_root.add_theme_constant_override("separation", 0)
 	add_child(_root)
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var title_strip := PanelContainer.new()
+	title_strip.name = "TimelineTitleStrip"
+	title_strip.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2.ZERO))
+	_root.add_child(title_strip)
 	var margin := MarginContainer.new()
 	margin.name = "TimelineTitleMargin"
 	margin.add_theme_constant_override("margin_left", 14)
-	_root.add_child(margin)
+	title_strip.add_child(margin)
 	_title_bar = HBoxContainer.new()
 	_title_bar.name = "CustomTitleBar"
-	_title_bar.custom_minimum_size.y = 44
+	_title_bar.custom_minimum_size.y = 38
 	_title_bar.add_theme_constant_override("separation", 4)
 	margin.add_child(_title_bar)
 	_title_dragger = Control.new()
@@ -176,11 +180,11 @@ func _caption_button(glyph: String, tooltip: String, action: Callable) -> Button
 	button.glyph = glyph
 	button.tooltip_text = tooltip
 	button.focus_mode = Control.FOCUS_NONE
-	button.custom_minimum_size = Vector2(44, 44)
+	button.custom_minimum_size = Vector2(38, 38)
 	button.mouse_default_cursor_shape = Control.CURSOR_ARROW
 	button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(Color.TRANSPARENT, Color.TRANSPARENT, 0, Vector2.ZERO))
-	button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.CLOSE_HOVER if glyph == "close" else WorkspaceTheme.HEADER_HOVER, Color.TRANSPARENT, 0, Vector2.ZERO))
-	button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.CLOSE_HOVER.darkened(0.18) if glyph == "close" else WorkspaceTheme.HEADER_ACTIVE, Color.TRANSPARENT, 0, Vector2.ZERO))
+	button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.CLOSE_HOVER if glyph == "close" else WorkspaceTheme.SURFACE_HOVER, Color.TRANSPARENT, 0, Vector2.ZERO))
+	button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.CLOSE_HOVER.darkened(0.18) if glyph == "close" else WorkspaceTheme.ACCENT_BG, Color.TRANSPARENT, 0, Vector2.ZERO))
 	button.pressed.connect(action)
 	_title_bar.add_child(button)
 	return button

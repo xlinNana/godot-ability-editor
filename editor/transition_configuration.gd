@@ -67,11 +67,21 @@ func _ready() -> void:
 	var endpoints_card := PanelContainer.new()
 	endpoints_card.name = "TransitionEndpointsBar"
 	endpoints_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	endpoints_card.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, 5, Vector2(6, 3)))
+	var endpoints_style := StyleBoxEmpty.new()
+	endpoints_style.content_margin_left = 2
+	endpoints_style.content_margin_right = 2
+	endpoints_style.content_margin_top = 2
+	endpoints_style.content_margin_bottom = 2
+	endpoints_card.add_theme_stylebox_override("panel", endpoints_style)
 	add_child(endpoints_card)
 	var endpoints := HBoxContainer.new()
 	endpoints.add_theme_constant_override("separation", 6)
 	endpoints_card.add_child(endpoints)
+	var src_lbl := Label.new()
+	src_lbl.text = "来源:"
+	src_lbl.theme_type_variation = &"TimelineMutedLabel"
+	src_lbl.add_theme_font_size_override("font_size", 11)
+	endpoints.add_child(src_lbl)
 	_source = _endpoint(endpoints, "TransitionSource", HORIZONTAL_ALIGNMENT_LEFT)
 	var arrow := Label.new()
 	arrow.text = "→"
@@ -79,6 +89,11 @@ func _ready() -> void:
 	arrow.add_theme_font_size_override("font_size", 12)
 	arrow.add_theme_color_override("font_color", WorkspaceTheme.ACCENT)
 	endpoints.add_child(arrow)
+	var dst_lbl := Label.new()
+	dst_lbl.text = "目标:"
+	dst_lbl.theme_type_variation = &"TimelineMutedLabel"
+	dst_lbl.add_theme_font_size_override("font_size", 11)
+	endpoints.add_child(dst_lbl)
 	_target = _endpoint(endpoints, "TransitionTarget", HORIZONTAL_ALIGNMENT_RIGHT)
 
 	_build_settings_strip()
@@ -106,8 +121,8 @@ func _ready() -> void:
 	_validation_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
 	_validation_panel.add_child(_validation_label)
 
-	var preview_sep := HSeparator.new()
-	preview_sep.add_theme_constant_override("separation", 4)
+	var preview_sep := Control.new()
+	preview_sep.custom_minimum_size.y = 4
 	add_child(preview_sep)
 
 	_preview = BlendPreview.new()
@@ -115,9 +130,23 @@ func _ready() -> void:
 	_preview.definition = definition
 	_preview.entity_profile_provider = entity_profile_provider
 	add_child(_preview)
+	call_deferred("_apply_tonal_preview_footer")
 
 	_reconnect_definition()
 	_refresh(true)
+
+
+func _apply_tonal_preview_footer() -> void:
+	if not is_instance_valid(_preview):
+		return
+	var card := _preview.get_node_or_null("TransitionResolvedBlendCard") as PanelContainer
+	if is_instance_valid(card):
+		card.add_theme_stylebox_override("panel", WorkspaceTheme.tonal_footer_surface(Vector2(10, 8)))
+	var edit_btn := _preview.find_child("EditAnimationBlendButton", true, false) as Button
+	if is_instance_valid(edit_btn):
+		edit_btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.BORDER_STRONG, WorkspaceTheme.RADIUS_SM, Vector2(8, 3)))
+		edit_btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(8, 3)))
+		edit_btn.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
 
 
 func _exit_tree() -> void:
@@ -176,7 +205,12 @@ func _build_settings_strip() -> void:
 	var settings_panel := PanelContainer.new()
 	settings_panel.name = "TransitionSettingsStrip"
 	settings_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	settings_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, 5, Vector2(6, 3)))
+	var strip_style := StyleBoxEmpty.new()
+	strip_style.content_margin_left = 0
+	strip_style.content_margin_right = 0
+	strip_style.content_margin_top = 0
+	strip_style.content_margin_bottom = 2
+	settings_panel.add_theme_stylebox_override("panel", strip_style)
 	add_child(settings_panel)
 
 	var settings_row := HFlowContainer.new()

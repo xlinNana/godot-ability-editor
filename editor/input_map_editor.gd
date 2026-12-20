@@ -30,20 +30,35 @@ class _CaptureWindow extends Window:
 		unresizable = true
 		exclusive = true
 		transient = true
-		min_size = Vector2i(420, 230)
-		size = Vector2i(440, 240)
+		min_size = Vector2i(420, 236)
+		size = Vector2i(448, 246)
 		close_requested.connect(_close)
 
 	func _ready() -> void:
 		var bg := PanelContainer.new()
 		bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		bg.theme = WorkspaceTheme.workspace()
-		bg.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, 0, Vector2(16, 14)))
+		bg.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, 0, Vector2.ZERO))
 		add_child(bg)
+
+		var shell := VBoxContainer.new()
+		shell.add_theme_constant_override("separation", 0)
+		shell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		shell.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		bg.add_child(shell)
+
+		var body_margin := MarginContainer.new()
+		body_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		body_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		body_margin.add_theme_constant_override("margin_left", 16)
+		body_margin.add_theme_constant_override("margin_right", 16)
+		body_margin.add_theme_constant_override("margin_top", 14)
+		body_margin.add_theme_constant_override("margin_bottom", 14)
+		shell.add_child(body_margin)
 
 		var root := VBoxContainer.new()
 		root.add_theme_constant_override("separation", 12)
-		bg.add_child(root)
+		body_margin.add_child(root)
 
 		_title_label = Label.new()
 		_title_label.theme_type_variation = "TimelineTitle"
@@ -52,11 +67,11 @@ class _CaptureWindow extends Window:
 
 		_pad = PanelContainer.new()
 		_pad.name = "CapturePad"
-		_pad.custom_minimum_size = Vector2(360, 112)
+		_pad.custom_minimum_size = Vector2(360, 114)
 		_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_pad.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		_pad.mouse_filter = Control.MOUSE_FILTER_STOP
-		_pad.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.PREVIEW_BG, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.72), WorkspaceTheme.RADIUS_LG, Vector2(16, 14)))
+		_pad.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.72), WorkspaceTheme.RADIUS_LG, Vector2(16, 14)))
 		_pad.gui_input.connect(_on_pad_gui_input)
 		root.add_child(_pad)
 
@@ -81,15 +96,21 @@ class _CaptureWindow extends Window:
 		pad_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		pad_box.add_child(pad_sub)
 
+		var footer_strip := PanelContainer.new()
+		var footer_box := WorkspaceTheme.tonal_footer_surface(Vector2(16, 10))
+		footer_box.bg_color = WorkspaceTheme.SURFACE
+		footer_box.set_corner_radius_all(0)
+		footer_strip.add_theme_stylebox_override("panel", footer_box)
+		shell.add_child(footer_strip)
+
 		var footer := HBoxContainer.new()
 		footer.add_theme_constant_override("separation", 8)
-		root.add_child(footer)
+		footer_strip.add_child(footer)
 
 		var bind_esc := Button.new()
 		bind_esc.name = "BindEscapeButton"
 		bind_esc.text = "绑定 Esc 键"
 		bind_esc.focus_mode = Control.FOCUS_NONE
-		bind_esc.theme_type_variation = "ToolbarButton"
 		bind_esc.tooltip_text = "由于按 Esc 默认取消录制，可点击此按钮直接绑定 Esc 键。"
 		bind_esc.pressed.connect(func() -> void:
 			_finish_with_binding({"type": "key", "physical_keycode": KEY_ESCAPE, "key_name": "Escape"}))
@@ -103,13 +124,12 @@ class _CaptureWindow extends Window:
 		cancel.name = "CancelCaptureButton"
 		cancel.text = "取消 (Esc)"
 		cancel.focus_mode = Control.FOCUS_NONE
-		cancel.theme_type_variation = "ToolbarButton"
 		cancel.pressed.connect(_close)
 		footer.add_child(cancel)
 
 	func open_for(action_display: String, replacing: bool, host_window: Window = null) -> void:
 		title = ("替换按键 · %s" if replacing else "添加按键 · %s") % action_display
-		var target_size := Vector2i(440, 240)
+		var target_size := Vector2i(448, 246)
 		if is_instance_valid(host_window):
 			if get_parent() != host_window:
 				hide()
@@ -248,20 +268,21 @@ class InputMapEditorPanel extends VBoxContainer:
 		shell.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		bg.add_child(shell)
 
+		# 1. Clean Top Toolbar: 刷新 | 撤销 / 重做 ... 恢复全部默认
 		var toolbar_strip := PanelContainer.new()
 		toolbar_strip.name = "InputMapToolbarStrip"
-		toolbar_strip.theme_type_variation = "ToolbarStrip"
+		toolbar_strip.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2(14, 9)))
 		shell.add_child(toolbar_strip)
 
 		var toolbar := HBoxContainer.new()
-		toolbar.add_theme_constant_override("separation", 6)
+		toolbar.add_theme_constant_override("separation", 8)
 		toolbar_strip.add_child(toolbar)
 
 		var reload_btn := Button.new()
 		reload_btn.name = "ReloadInputMap"
 		reload_btn.text = "刷新"
 		reload_btn.focus_mode = Control.FOCUS_NONE
-		reload_btn.theme_type_variation = "ToolbarButton"
+		reload_btn.custom_minimum_size.y = 28
 		reload_btn.pressed.connect(refresh)
 		toolbar.add_child(reload_btn)
 
@@ -274,7 +295,7 @@ class InputMapEditorPanel extends VBoxContainer:
 		_undo_button.name = "UndoInputMap"
 		_undo_button.text = "撤销"
 		_undo_button.focus_mode = Control.FOCUS_NONE
-		_undo_button.theme_type_variation = "ToolbarButton"
+		_undo_button.custom_minimum_size.y = 28
 		_undo_button.tooltip_text = "Ctrl+Z"
 		_undo_button.pressed.connect(undo)
 		toolbar.add_child(_undo_button)
@@ -283,7 +304,7 @@ class InputMapEditorPanel extends VBoxContainer:
 		_redo_button.name = "RedoInputMap"
 		_redo_button.text = "重做"
 		_redo_button.focus_mode = Control.FOCUS_NONE
-		_redo_button.theme_type_variation = "ToolbarButton"
+		_redo_button.custom_minimum_size.y = 28
 		_redo_button.tooltip_text = "Ctrl+Y / Ctrl+Shift+Z"
 		_redo_button.pressed.connect(redo)
 		toolbar.add_child(_redo_button)
@@ -296,79 +317,90 @@ class InputMapEditorPanel extends VBoxContainer:
 		reset_all_btn.name = "ResetAllInputMap"
 		reset_all_btn.text = "恢复全部默认"
 		reset_all_btn.focus_mode = Control.FOCUS_NONE
+		reset_all_btn.custom_minimum_size.y = 28
 		reset_all_btn.theme_type_variation = "DangerButton"
 		reset_all_btn.pressed.connect(_open_reset_confirm)
 		toolbar.add_child(reset_all_btn)
 
+		# 2. Slim Amber Conflict Banner (directly under toolbar when conflicts exist)
+		_conflict_panel = PanelContainer.new()
+		_conflict_panel.name = "InputMapConflictPanel"
+		var conflict_style := WorkspaceTheme.toolbar_strip_surface(
+			WorkspaceTheme.WARNING_SOFT,
+			Color(WorkspaceTheme.WARNING.r, WorkspaceTheme.WARNING.g, WorkspaceTheme.WARNING.b, 0.45),
+			Vector2(14, 8)
+		)
+		_conflict_panel.add_theme_stylebox_override("panel", conflict_style)
+		_conflict_panel.visible = false
+		shell.add_child(_conflict_panel)
+
+		_conflict_label = Label.new()
+		_conflict_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_conflict_label.add_theme_font_size_override("font_size", 12)
+		_conflict_label.add_theme_color_override("font_color", WorkspaceTheme.WARNING)
+		_conflict_panel.add_child(_conflict_label)
+
+		# 3. Unified Single-Container Hairline-Divided Action Rows
 		var body_margin := MarginContainer.new()
 		body_margin.name = "InputMapBodyMargin"
 		body_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		body_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		for side in ["left", "top", "right", "bottom"]:
-			body_margin.add_theme_constant_override("margin_" + side, 12)
+		body_margin.add_theme_constant_override("margin_left", 14)
+		body_margin.add_theme_constant_override("margin_right", 14)
+		body_margin.add_theme_constant_override("margin_top", 12)
+		body_margin.add_theme_constant_override("margin_bottom", 12)
 		shell.add_child(body_margin)
 
-		var body := VBoxContainer.new()
-		body.add_theme_constant_override("separation", 10)
-		body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		body_margin.add_child(body)
-
-		var header_card := PanelContainer.new()
-		header_card.name = "InputMapHeaderCard"
-		header_card.theme_type_variation = "SurfaceCard"
-		body.add_child(header_card)
-
-		var header := VBoxContainer.new()
-		header.add_theme_constant_override("separation", 4)
-		header_card.add_child(header)
-
-		var heading := Label.new()
-		heading.text = "游戏默认按键映射表"
-		heading.theme_type_variation = "TimelineTitle"
-		heading.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_TITLE)
-		header.add_child(heading)
-
-		var hint := Label.new()
-		hint.text = "配置逻辑按键对应的默认输入（支持键盘、鼠标与手柄）。修改后自动保存到 res://data/projectx_input_map.json；玩家在游戏内改键时会通过 PXInputMap 覆盖保存至 user://。"
-		hint.theme_type_variation = "TimelineMutedLabel"
-		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		header.add_child(hint)
+		var list_container := PanelContainer.new()
+		list_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		list_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		list_container.add_theme_stylebox_override("panel", WorkspaceTheme.recessed_list_surface(WorkspaceTheme.RADIUS_LG, Vector2.ZERO))
+		body_margin.add_child(list_container)
 
 		var scroll := ScrollContainer.new()
 		scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		body.add_child(scroll)
-
-		var scroll_margin := MarginContainer.new()
-		scroll_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		for side in ["left", "top", "right", "bottom"]:
-			scroll_margin.add_theme_constant_override("margin_" + side, 4)
-		scroll.add_child(scroll_margin)
+		scroll.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		list_container.add_child(scroll)
 
 		_rows = VBoxContainer.new()
 		_rows.name = "InputMapActionRows"
-		_rows.add_theme_constant_override("separation", 8)
+		_rows.add_theme_constant_override("separation", 0)
 		_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		scroll_margin.add_child(_rows)
+		scroll.add_child(_rows)
 
-		_conflict_panel = PanelContainer.new()
-		_conflict_panel.name = "InputMapConflictPanel"
-		_conflict_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(Color(WorkspaceTheme.WARNING.r, WorkspaceTheme.WARNING.g, WorkspaceTheme.WARNING.b, 0.12), Color(WorkspaceTheme.WARNING.r, WorkspaceTheme.WARNING.g, WorkspaceTheme.WARNING.b, 0.45), WorkspaceTheme.RADIUS_MD, Vector2(12, 8)))
-		_conflict_panel.visible = false
-		body.add_child(_conflict_panel)
+		# 4. Integrated Tonal Footer with save path & capture hint
+		var footer_panel := PanelContainer.new()
+		var footer_box := WorkspaceTheme.tonal_footer_surface(Vector2(14, 9))
+		footer_box.bg_color = WorkspaceTheme.BG_DEEP
+		footer_box.set_corner_radius_all(0)
+		footer_panel.add_theme_stylebox_override("panel", footer_box)
+		shell.add_child(footer_panel)
 
-		_conflict_label = Label.new()
-		_conflict_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_conflict_label.add_theme_color_override("font_color", WorkspaceTheme.WARNING)
-		_conflict_panel.add_child(_conflict_label)
+		var footer_row := HBoxContainer.new()
+		footer_row.add_theme_constant_override("separation", 12)
+		footer_panel.add_child(footer_row)
 
 		_status = Label.new()
 		_status.name = "InputMapStatus"
-		_status.theme_type_variation = "TimelineMutedLabel"
-		_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		body.add_child(_status)
+		_status.add_theme_font_size_override("font_size", 11)
+		_status.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+		_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		footer_row.add_child(_status)
+
+		var hint_pill := PanelContainer.new()
+		hint_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		hint_pill.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 4)))
+		footer_row.add_child(hint_pill)
+
+		var hint_label := Label.new()
+		hint_label.text = "录制按键提示: 点击任意键帽替换，按 Esc 取消录制"
+		hint_label.add_theme_font_size_override("font_size", 11)
+		hint_label.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+		hint_pill.add_child(hint_label)
 
 		_ensure_reset_confirm()
 		_ensure_capture_window()
@@ -466,7 +498,8 @@ class InputMapEditorPanel extends VBoxContainer:
 		InputMapping.reload_mapping()
 		_rebuild_rows()
 		var err := InputMapping.get_last_error()
-		_status.text = err if not err.is_empty() else "当前文件：%s" % InputMapping.storage_path
+		_status.text = err if not err.is_empty() else "默认配置保存至 %s（实时自动保存）" % InputMapping.storage_path
+		_status.tooltip_text = _status.text
 		if emit_changed:
 			input_map_changed.emit()
 
@@ -514,96 +547,150 @@ class InputMapEditorPanel extends VBoxContainer:
 			_rows.remove_child(child)
 			child.queue_free()
 
+		var conflicts := InputMapping.find_conflicts()
 		var actions := InputMapping.get_default_actions()
-		for action in actions:
+		for i in range(actions.size()):
+			var action := actions[i]
 			var action_id := StringName(action.get("id", ""))
 			var display := String(action.get("display_name", action_id))
 			var bindings: Array = action.get("bindings", [])
-			_rows.add_child(_build_action_card(action_id, display, bindings))
+			_rows.add_child(_build_action_row(action_id, display, bindings, conflicts, i < actions.size() - 1))
 
-		_sync_conflicts()
+		_sync_conflicts(conflicts)
 		_undo_button.disabled = _undo_stack.is_empty()
 		_redo_button.disabled = _redo_stack.is_empty()
 
-	func _build_action_card(action_id: StringName, display: String, bindings: Array) -> PanelContainer:
-		var card := PanelContainer.new()
-		card.name = "ActionRow_%s" % action_id
-		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		card.theme_type_variation = "SurfaceCard"
+	func _build_action_row(action_id: StringName, display: String, bindings: Array, conflicts: Dictionary, has_bottom_divider: bool) -> PanelContainer:
+		var row_panel := PanelContainer.new()
+		row_panel.name = "ActionRow_%s" % action_id
+		row_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var row_style := WorkspaceTheme.toolbar_strip_surface(
+			Color.TRANSPARENT,
+			WorkspaceTheme.BORDER_SUBTLE if has_bottom_divider else Color.TRANSPARENT,
+			Vector2(16, 14)
+		)
+		row_panel.add_theme_stylebox_override("panel", row_style)
 
-		var content := VBoxContainer.new()
-		content.add_theme_constant_override("separation", 8)
-		card.add_child(content)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 14)
+		row_panel.add_child(row)
 
-		var top := HBoxContainer.new()
-		top.add_theme_constant_override("separation", 8)
-		content.add_child(top)
+		# Left: Action Display Name + monospace action ID
+		var title_col := VBoxContainer.new()
+		title_col.custom_minimum_size.x = 136
+		title_col.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		title_col.add_theme_constant_override("separation", 2)
+		row.add_child(title_col)
 
 		var name_label := Label.new()
 		name_label.text = display
-		name_label.theme_type_variation = "TimelineTitle"
-		top.add_child(name_label)
+		name_label.theme_type_variation = "SectionTitle"
+		title_col.add_child(name_label)
 
 		var id_label := Label.new()
-		id_label.text = "(%s)" % action_id
-		id_label.theme_type_variation = "TimelineMutedLabel"
-		id_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		top.add_child(id_label)
+		id_label.text = String(action_id)
+		id_label.add_theme_font_override("font", WorkspaceTheme.mono_font())
+		id_label.add_theme_font_size_override("font_size", 11)
+		id_label.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+		title_col.add_child(id_label)
 
-		var add_btn := Button.new()
-		add_btn.name = "AddBinding_%s" % action_id
-		add_btn.text = "＋ 添加按键"
-		add_btn.focus_mode = Control.FOCUS_NONE
-		add_btn.theme_type_variation = "TimelinePrimaryButton"
-		add_btn.pressed.connect(_start_capture.bind(action_id, -1, display))
-		top.add_child(add_btn)
-
-		var reset_btn := Button.new()
-		reset_btn.name = "ResetAction_%s" % action_id
-		reset_btn.text = "恢复默认"
-		reset_btn.focus_mode = Control.FOCUS_NONE
-		reset_btn.theme_type_variation = "ToolbarButton"
-		reset_btn.pressed.connect(_reset_action.bind(action_id, display))
-		top.add_child(reset_btn)
-
+		# Middle: Keycap Chips Flow
 		var chips := HFlowContainer.new()
+		chips.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		chips.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		chips.add_theme_constant_override("h_separation", 8)
 		chips.add_theme_constant_override("v_separation", 6)
-		content.add_child(chips)
+		row.add_child(chips)
 
 		if bindings.is_empty():
 			var empty_lbl := Label.new()
-			empty_lbl.text = "当前未绑定任何按键，点击右侧「＋ 添加按键」进行录制。"
+			empty_lbl.text = "当前未绑定按键"
 			empty_lbl.theme_type_variation = "TimelineMutedLabel"
 			chips.add_child(empty_lbl)
 		else:
 			for i in range(bindings.size()):
 				var binding: Dictionary = bindings[i]
-				chips.add_child(_build_binding_chip(action_id, display, i, binding))
+				var bkey := InputMapping.binding_key(binding)
+				var is_conflict := not bkey.is_empty() and conflicts.has(bkey)
+				chips.add_child(_build_binding_chip(action_id, display, i, binding, is_conflict))
 
-		return card
+		# Right: + 添加按键 (Godot-blue soft accent) + quiet 恢复默认
+		var actions_col := HBoxContainer.new()
+		actions_col.add_theme_constant_override("separation", 6)
+		actions_col.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(actions_col)
 
-	func _build_binding_chip(action_id: StringName, display: String, index: int, binding: Dictionary) -> PanelContainer:
+		var add_btn := Button.new()
+		add_btn.name = "AddBinding_%s" % action_id
+		add_btn.text = "+ 添加按键"
+		add_btn.focus_mode = Control.FOCUS_NONE
+		add_btn.custom_minimum_size.y = 30
+		add_btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_BG, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.45), WorkspaceTheme.RADIUS_SM, Vector2(12, 4)))
+		add_btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL, WorkspaceTheme.ACCENT, WorkspaceTheme.RADIUS_SM, Vector2(12, 4)))
+		add_btn.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.ACCENT_FILL.darkened(0.12), WorkspaceTheme.ACCENT_GLOW, WorkspaceTheme.RADIUS_SM, Vector2(12, 4)))
+		add_btn.add_theme_color_override("font_color", WorkspaceTheme.ACCENT_GLOW)
+		add_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+		add_btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+		add_btn.pressed.connect(_start_capture.bind(action_id, -1, display))
+		actions_col.add_child(add_btn)
+
+		var reset_btn := Button.new()
+		reset_btn.name = "ResetAction_%s" % action_id
+		reset_btn.text = "重置"
+		reset_btn.tooltip_text = "将「%s」恢复为内置默认按键" % display
+		reset_btn.focus_mode = Control.FOCUS_NONE
+		reset_btn.custom_minimum_size.y = 30
+		reset_btn.theme_type_variation = "TimelineQuietButton"
+		reset_btn.pressed.connect(_reset_action.bind(action_id, display))
+		actions_col.add_child(reset_btn)
+
+		return row_panel
+
+	func _build_binding_chip(action_id: StringName, display: String, index: int, binding: Dictionary, is_conflict: bool = false) -> PanelContainer:
 		var chip := PanelContainer.new()
-		chip.add_theme_stylebox_override("panel", WorkspaceTheme.pill_surface(WorkspaceTheme.SURFACE_ELEVATED, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.35), Vector2(6, 2)))
+		var kc := WorkspaceTheme.keycap_surface(is_conflict)
+		kc.content_margin_left = 8
+		kc.content_margin_right = 6
+		kc.content_margin_top = 2
+		kc.content_margin_bottom = 3
+		chip.add_theme_stylebox_override("panel", kc)
 
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 2)
+		row.add_theme_constant_override("separation", 4)
 		chip.add_child(row)
+
+		if is_conflict:
+			var dot := Label.new()
+			dot.text = "●"
+			dot.add_theme_font_size_override("font_size", 9)
+			dot.add_theme_color_override("font_color", WorkspaceTheme.WARNING)
+			dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			row.add_child(dot)
+
+		var clear_box := WorkspaceTheme.flat_surface(Color.TRANSPARENT, Vector2(2, 2))
+		var hover_box := WorkspaceTheme.surface(Color(1.0, 1.0, 1.0, 0.06), Color.TRANSPARENT, WorkspaceTheme.RADIUS_SM, Vector2(2, 2), 0)
 
 		var rebind_btn := Button.new()
 		rebind_btn.text = InputMapping.format_binding(binding)
 		rebind_btn.focus_mode = Control.FOCUS_NONE
-		rebind_btn.theme_type_variation = "ToolbarButton"
-		rebind_btn.tooltip_text = "点击重新录制此按键"
+		rebind_btn.tooltip_text = "按键冲突：点击重新录制替换" if is_conflict else "点击重新录制此按键"
+		rebind_btn.add_theme_stylebox_override("normal", clear_box)
+		rebind_btn.add_theme_stylebox_override("hover", hover_box)
+		rebind_btn.add_theme_stylebox_override("pressed", hover_box)
+		rebind_btn.add_theme_color_override("font_color", WorkspaceTheme.WARNING if is_conflict else WorkspaceTheme.TEXT)
+		rebind_btn.add_theme_color_override("font_hover_color", Color.WHITE)
 		rebind_btn.pressed.connect(_start_capture.bind(action_id, index, display))
 		row.add_child(rebind_btn)
 
 		var remove_btn := Button.new()
 		remove_btn.text = "×"
 		remove_btn.focus_mode = Control.FOCUS_NONE
-		remove_btn.theme_type_variation = "ToolbarButton"
 		remove_btn.tooltip_text = "移除此按键绑定"
+		remove_btn.add_theme_stylebox_override("normal", clear_box)
+		remove_btn.add_theme_stylebox_override("hover", hover_box)
+		remove_btn.add_theme_stylebox_override("pressed", hover_box)
+		remove_btn.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+		remove_btn.add_theme_color_override("font_hover_color", WorkspaceTheme.DANGER)
 		remove_btn.pressed.connect(_remove_binding.bind(action_id, index, display))
 		row.add_child(remove_btn)
 
@@ -699,16 +786,21 @@ class InputMapEditorPanel extends VBoxContainer:
 			return false
 		return true
 
-	func _sync_conflicts() -> void:
-		var conflicts := InputMapping.find_conflicts()
+	func _sync_conflicts(conflicts: Dictionary = {}) -> void:
+		if conflicts.is_empty():
+			conflicts = InputMapping.find_conflicts()
 		if conflicts.is_empty():
 			_conflict_panel.visible = false
 			return
 		var lines := PackedStringArray()
 		for bkey in conflicts:
 			var info: Dictionary = conflicts[bkey]
-			var actions_text := "、".join(info.get("actions", []))
-			lines.append("提示：按键「%s」同时绑定在 %s。" % [info.get("label", ""), actions_text])
+			var actions_arr: Array = info.get("actions", [])
+			var quoted := PackedStringArray()
+			for act in actions_arr:
+				quoted.append("「%s」" % String(act))
+			var joined := "与".join(quoted) if quoted.size() == 2 else "、".join(quoted)
+			lines.append("⚠ 检测到按键冲突: %s 同时绑定于 %s" % [info.get("label", ""), joined])
 		_conflict_label.text = "\n".join(lines)
 		_conflict_panel.visible = true
 
@@ -725,7 +817,7 @@ class InputMapEditorPanel extends VBoxContainer:
 
 func _ready() -> void:
 	title = "按键映射表"
-	min_size = Vector2i(580, 420)
+	min_size = Vector2i(620, 420)
 	if not close_requested.is_connected(hide):
 		close_requested.connect(hide)
 	if not window_input.is_connected(_on_window_input):

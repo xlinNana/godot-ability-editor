@@ -8,7 +8,7 @@ const Router = preload("res://addons/ability_editor/editor/state_graph_router.gd
 const CardFormatter = preload("res://addons/ability_editor/editor/transition_card_formatter.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
 
-const GRAPH_REVISION: int = 3
+const GRAPH_REVISION: int = 4
 const CONNECTION_PICK_DISTANCE: float = 8.5
 const ANCHOR_HALF_TANGENT: float = 13.0
 const ANCHOR_INWARD: float = 6.0
@@ -845,18 +845,21 @@ func _draw_condition_card(
 
 	var paused: bool = bool(card.get("paused", false))
 	var panel := StyleBoxFlat.new()
-	panel.bg_color = Color(WorkspaceTheme.CARD_BG.r, WorkspaceTheme.CARD_BG.g, WorkspaceTheme.CARD_BG.b, 0.98 * alpha)
 	if is_selected:
+		panel.bg_color = Color(WorkspaceTheme.ACCENT_BG.r, WorkspaceTheme.ACCENT_BG.g, WorkspaceTheme.ACCENT_BG.b, 0.96 * alpha)
 		panel.border_color = WorkspaceTheme.ACCENT
 		panel.set_border_width_all(maxi(1, roundi(1.5 * clampf(scale_factor, 0.75, 1.3))))
 	elif is_hovered:
+		panel.bg_color = Color(WorkspaceTheme.SURFACE_ELEVATED.r, WorkspaceTheme.SURFACE_ELEVATED.g, WorkspaceTheme.SURFACE_ELEVATED.b, 0.98 * alpha)
 		panel.border_color = WorkspaceTheme.BORDER_STRONG
 		panel.set_border_width_all(1)
 	elif is_debug:
+		panel.bg_color = Color(WorkspaceTheme.CARD_BG.r, WorkspaceTheme.CARD_BG.g, WorkspaceTheme.CARD_BG.b, 0.98 * alpha)
 		panel.border_color = Color(WorkspaceTheme.SUCCESS.r, WorkspaceTheme.SUCCESS.g, WorkspaceTheme.SUCCESS.b, alpha)
 		panel.set_border_width_all(1)
 	else:
-		panel.border_color = Color(WorkspaceTheme.CASING.r, WorkspaceTheme.CASING.g, WorkspaceTheme.CASING.b, 0.95 * alpha)
+		panel.bg_color = Color(WorkspaceTheme.CARD_BG.r, WorkspaceTheme.CARD_BG.g, WorkspaceTheme.CARD_BG.b, 0.96 * alpha)
+		panel.border_color = Color(WorkspaceTheme.BORDER_STRONG.r, WorkspaceTheme.BORDER_STRONG.g, WorkspaceTheme.BORDER_STRONG.b, 0.85 * alpha)
 		panel.set_border_width_all(1)
 	panel.set_corner_radius_all(radius)
 	panel.draw(ci, rect)
@@ -914,11 +917,16 @@ func _draw_condition_card(
 		var row: Dictionary = rows[i]
 		var indent_px := float(int(row.get("indent", 0))) * CardFormatter.INDENT_STEP * scale_factor
 		var text: String = String(row.get("display_text", row.get("text", "")))
+		var is_negated: bool = bool(row.get("negated", false)) or text.begins_with("!") or text.begins_with("非 ·")
 		var row_col := WorkspaceTheme.TEXT
 		if paused:
 			row_col = WorkspaceTheme.MUTED
+		elif is_negated:
+			row_col = WorkspaceTheme.DANGER
 		elif bool(row.get("is_group", false)):
 			row_col = WorkspaceTheme.TEXT_SECONDARY
+		elif is_selected:
+			row_col = WorkspaceTheme.TEXT
 		row_col.a = alpha
 		canvas.draw_string(
 			font,

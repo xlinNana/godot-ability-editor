@@ -193,7 +193,8 @@ func _ensure_ui() -> void:
 	empty_icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	empty_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	empty_icon.draw.connect(func() -> void:
-		var badge_style := WorkspaceTheme.surface(WorkspaceTheme.ACCENT_SOFT, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.35), WorkspaceTheme.RADIUS_MD, Vector2.ZERO)
+		var badge_style := WorkspaceTheme.soft_pill_surface(WorkspaceTheme.ACCENT_BG, Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.35), Vector2.ZERO)
+		badge_style.set_corner_radius_all(WorkspaceTheme.RADIUS_MD)
 		empty_icon.draw_style_box(badge_style, Rect2(Vector2.ZERO, empty_icon.size))
 		var c := empty_icon.size * 0.5
 		empty_icon.draw_rect(Rect2(c - Vector2(10, 8), Vector2(20, 16)), WorkspaceTheme.ACCENT_GLOW, false, 1.4)
