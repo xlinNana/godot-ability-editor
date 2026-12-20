@@ -469,7 +469,7 @@ func open_prefab(node: Node, path: String = "") -> Control:
 	return _open_prefab_binding(binding, node.get_entity_profile())
 
 
-func open_prefab_path(path: String, node_path: NodePath = NodePath(".")) -> Control:
+func open_prefab_path(path: String, node_path: NodePath = NodePath("")) -> Control:
 	var binding := PrefabBinding.new()
 	var profile: Resource = binding.bind_file(path, node_path)
 	if profile == null: return null
@@ -3142,17 +3142,22 @@ func open_runtime_actor_fsm(actor: Dictionary) -> void:
 	if not actor_key.is_empty():
 		_selected_runtime_actor = actor_key
 	var prefab_scene := String(actor.get("prefab_scene", ""))
+	var actor_scene := String(actor.get("actor_scene", ""))
+	var actor_entity_node := String(actor.get("actor_entity_node", ""))
+	var opened: Control = null
 	if not prefab_scene.is_empty() and ResourceLoader.exists(prefab_scene):
-		var opened := open_prefab_path(prefab_scene)
-		if is_instance_valid(opened):
-			if not _runtime_snapshots.is_empty():
-				opened.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
-			return
+		opened = open_prefab_path(prefab_scene)
+	elif not actor_scene.is_empty() and ResourceLoader.exists(actor_scene):
+		opened = open_prefab_path(actor_scene, NodePath(actor_entity_node))
+	if is_instance_valid(opened):
+		if not _runtime_snapshots.is_empty():
+			opened.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
+		return
 	var profile_res_path := String(actor.get("profile", ""))
 	if not profile_res_path.is_empty() and not profile_res_path.contains("::") and ResourceLoader.exists(profile_res_path):
 		var profile_res := load(profile_res_path) as Profile
 		if profile_res != null:
-			var opened := open_entity(profile_res, profile_res_path)
+			opened = open_entity(profile_res, profile_res_path)
 			if is_instance_valid(opened) and not _runtime_snapshots.is_empty():
 				opened.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
 			return
@@ -3160,7 +3165,7 @@ func open_runtime_actor_fsm(actor: Dictionary) -> void:
 	if not fsm_path.is_empty() and ResourceLoader.exists(fsm_path):
 		var fsm_res := load(fsm_path) as Definition
 		if fsm_res != null:
-			var opened := open_fsm(fsm_res, fsm_path)
+			opened = open_fsm(fsm_res, fsm_path)
 			if is_instance_valid(opened) and not _runtime_snapshots.is_empty():
 				opened.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
 
@@ -3176,11 +3181,14 @@ func open_runtime_actor_blueprint(actor: Dictionary) -> void:
 	if bp_res == null: return
 	var preferred_owner: Control = null
 	var prefab_scene := String(actor.get("prefab_scene", ""))
+	var actor_scene := String(actor.get("actor_scene", ""))
 	for record in records.values():
 		if record.kind == "fsm" and is_instance_valid(record.owner):
-			if record.owner.prefab_binding != null and record.owner.prefab_binding.scene_path == prefab_scene:
-				preferred_owner = record.owner
-				break
+			if record.owner.prefab_binding != null:
+				var bound_scene := String(record.owner.prefab_binding.scene_path)
+				if not bound_scene.is_empty() and (bound_scene == prefab_scene or bound_scene == actor_scene):
+					preferred_owner = record.owner
+					break
 			if not String(actor.get("fsm", "")).is_empty() and record.owner.document_path == String(actor.get("fsm", "")):
 				preferred_owner = record.owner
 				break

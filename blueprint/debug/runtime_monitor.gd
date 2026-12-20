@@ -329,6 +329,7 @@ static func snapshot(tree: SceneTree, sequence: int = 0) -> Dictionary:
 			"blend_config": blend_cfg_path,
 			"prefab_scene": entity.scene_file_path,
 			"actor_scene": actor_root.scene_file_path,
+			"actor_entity_node": String(actor_root.get_path_to(entity)),
 			"scene": scene_path,
 			"scene_node": scene_node,
 			"running": controller.fsm.running,

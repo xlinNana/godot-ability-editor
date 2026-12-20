@@ -23,8 +23,40 @@ static func profile_of(node: Node) -> Resource:
 	return node.get_entity_profile() if is_instance_valid(node) and node.has_method("get_entity_profile") else null
 
 
+static func normalize_node_path(path: NodePath) -> NodePath:
+	var raw := String(path).strip_edges()
+	while raw.begins_with("./"):
+		raw = raw.substr(2)
+	if raw.is_empty() or raw == ".":
+		return NodePath(".")
+	return NodePath(raw)
+
+
+static func _edited_scene_root() -> Node:
+	if Engine.is_editor_hint() and Engine.has_singleton(&"EditorInterface"):
+		return EditorInterface.get_edited_scene_root()
+	return null
+
+
+static func _find_live_owned_prefab_nodes(root: Node) -> Array[Node]:
+	var matches: Array[Node] = []
+	_collect_live_owned_prefab_nodes(root, root, matches)
+	return matches
+
+
+static func _collect_live_owned_prefab_nodes(root: Node, node: Node, matches: Array[Node]) -> void:
+	if not is_instance_valid(node):
+		return
+	if node != root and not node.scene_file_path.is_empty():
+		return
+	if profile_of(node) is Profile:
+		matches.append(node)
+	for child in node.get_children():
+		_collect_live_owned_prefab_nodes(root, child, matches)
+
+
 static func resolve_owner_location(node: Node) -> Dictionary:
-	var root := EditorInterface.get_edited_scene_root()
+	var root := _edited_scene_root()
 	if not is_instance_valid(node) or root == null or (root != node and not root.is_ancestor_of(node)):
 		return {}
 	if node != root:
@@ -33,20 +65,20 @@ static func resolve_owner_location(node: Node) -> Dictionary:
 		var current: Node = node.owner
 		while current != null and current != root:
 			if not current.scene_file_path.is_empty():
-				return {"scene_path": current.scene_file_path, "node_path": current.get_path_to(node), "live": false}
+				return {"scene_path": current.scene_file_path, "node_path": normalize_node_path(current.get_path_to(node)), "live": false}
 			current = current.owner
-	return {"scene_path": root.scene_file_path, "node_path": root.get_path_to(node), "live": true}
+	return {"scene_path": root.scene_file_path, "node_path": normalize_node_path(root.get_path_to(node)), "live": true}
 
 func bind_live(node: Node, path: String = "") -> bool:
 	var profile := profile_of(node)
 	if not profile is Profile: return _fail("请选择对象预制体节点。")
-	var root := EditorInterface.get_edited_scene_root()
+	var root := _edited_scene_root()
 	if root == null or (root != node and not root.is_ancestor_of(node)):
 		return _fail("请先打开对象所属场景，再从节点进入编辑器。")
 	if not path.is_empty() and not root.scene_file_path.is_empty() and path != root.scene_file_path:
 		return _fail("请选择对象实际所属的场景，不能将关卡实例写回其他预制体。")
 	scene_path = path if not path.is_empty() else root.scene_file_path
-	node_path = root.get_path_to(node)
+	node_path = normalize_node_path(root.get_path_to(node))
 	source_node = weakref(node)
 	source_root = weakref(root)
 	_remember_source_paths(profile)
@@ -63,22 +95,46 @@ func bind_live(node: Node, path: String = "") -> bool:
 			_disk_profile_baseline = signature(disk_profile)
 	return true
 
-func bind_file(path: String, target_path: NodePath = NodePath(".")) -> Resource:
+func bind_file(path: String, target_path: NodePath = NodePath("")) -> Resource:
 	scene_path = path
-	node_path = target_path
-	var root := EditorInterface.get_edited_scene_root()
+	var root := _edited_scene_root()
 	if root != null and root.scene_file_path == path:
-		var node := root.get_node_or_null(target_path)
+		if target_path.is_empty():
+			var live_matches := _find_live_owned_prefab_nodes(root)
+			if live_matches.size() == 1:
+				if not bind_live(live_matches[0], path): return null
+				return profile_of(live_matches[0])
+			if live_matches.size() > 1:
+				_fail("场景中包含多个对象预制体节点，请打开该场景并选择目标节点进入编辑器。")
+				return null
+			_fail("场景目标未保存对象配置。请打开该场景并选择对象预制体节点。")
+			return null
+		var normalized_live := normalize_node_path(target_path)
+		var node := root.get_node_or_null(normalized_live)
 		if not bind_live(node, path): return null
 		return profile_of(node)
 	var scene := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
 	if scene == null:
 		_fail("无法加载对象预制体场景：" + path)
 		return null
-	var profile := packed_profile(scene, target_path)
-	if not profile is Profile:
-		_fail("场景目标未保存对象配置。请打开该场景并选择对象预制体节点。")
-		return null
+	var profile: Resource = null
+	if target_path.is_empty():
+		var entries := packed_profiles(scene)
+		if entries.size() == 1:
+			node_path = entries[0].node_path
+			profile = entries[0].profile
+		elif entries.size() > 1:
+			_fail("场景中包含多个对象预制体节点，请打开该场景并选择目标节点进入编辑器。")
+			return null
+		else:
+			_fail("场景目标未保存对象配置。请打开该场景并选择对象预制体节点。")
+			return null
+	else:
+		node_path = normalize_node_path(target_path)
+		profile = packed_profile(scene, node_path)
+		if not profile is Profile:
+			_fail("场景目标未保存对象配置。请打开该场景并选择对象预制体节点。")
+			return null
 	_remember_source_paths(profile)
 	baseline = _source_signature(profile)
 	_remember_animation_baselines(profile)
@@ -88,10 +144,33 @@ func bind_file(path: String, target_path: NodePath = NodePath(".")) -> Resource:
 	_disk_profile_baseline = baseline
 	return profile
 
-static func packed_profile(scene: PackedScene, target_path: NodePath) -> Resource:
+static func packed_profiles(scene: PackedScene) -> Array[Dictionary]:
+	var results: Array[Dictionary] = []
+	if scene == null:
+		return results
 	var state := scene.get_state()
+	if state == null:
+		return results
 	for index in range(state.get_node_count()):
-		if state.get_node_path(index) != target_path: continue
+		for property in range(state.get_node_property_count(index)):
+			if state.get_node_property_name(index, property) == &"entity_profile":
+				var value: Variant = state.get_node_property_value(index, property)
+				if value is Profile:
+					results.append({
+						"profile": value,
+						"node_path": normalize_node_path(state.get_node_path(index)),
+					})
+	return results
+
+static func packed_profile(scene: PackedScene, target_path: NodePath) -> Resource:
+	if scene == null:
+		return null
+	var state := scene.get_state()
+	if state == null:
+		return null
+	var normalized_target := normalize_node_path(target_path)
+	for index in range(state.get_node_count()):
+		if normalize_node_path(state.get_node_path(index)) != normalized_target: continue
 		for property in range(state.get_node_property_count(index)):
 			if state.get_node_property_name(index, property) == &"entity_profile":
 				return state.get_node_property_value(index, property) as Resource
@@ -150,7 +229,7 @@ func _non_visual_signature(profile: Resource) -> String:
 
 
 func live_source_profile() -> Resource:
-	var root := EditorInterface.get_edited_scene_root()
+	var root := _edited_scene_root()
 	if root != null and root.scene_file_path == scene_path:
 		return profile_of(root.get_node_or_null(node_path))
 	var node: Node = source_node.get_ref() if source_node != null else null
@@ -247,7 +326,7 @@ func key() -> String:
 	return scene_path + "#" + String(node_path) + (":" + str(root.get_instance_id()) if scene_path.is_empty() and is_instance_valid(root) else "")
 
 func source_profile() -> Resource:
-	var root := EditorInterface.get_edited_scene_root()
+	var root := _edited_scene_root()
 	if root != null and root.scene_file_path == scene_path:
 		return profile_of(root.get_node_or_null(node_path))
 	if scene_path.is_empty():
