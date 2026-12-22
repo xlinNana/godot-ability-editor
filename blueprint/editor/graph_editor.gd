@@ -11,8 +11,33 @@ const ConfigDrawer = preload("res://addons/ability_editor/editor/config_drawer.g
 const InputMapping = preload("res://addons/ability_editor/runtime/input_map.gd")
 const TagBridge = preload("res://addons/ability_editor/editor/tag_bridge.gd")
 const LISTENER_KINDS = ["listen_input", "listen_tag", "listen_custom_event"]
-const KINDS = ["entry", "listen_input", "listen_tag", "listen_custom_event", "constant", "read", "write", "variable", "set_variable", "argument", "add", "less", "equal", "branch", "call", "emit"]
-const NAMES = ["事件入口", "监听按键输入", "监听 Tag 变化", "监听自定义事件", "常量", "读取黑板", "写入黑板", "读取私有变量", "写入私有变量", "事件参数", "加法", "小于", "相等", "条件分支", "业务调用", "发送事件"]
+const KINDS = [
+	"entry", "listen_input", "listen_tag", "listen_custom_event", "constant", "read", "write",
+	"variable", "set_variable", "argument", "add", "less", "equal", "branch", "call", "emit",
+	"sub", "mul", "div", "mod", "math_unary", "math_minmax", "clamp", "lerp", "random_range",
+	"less_equal", "greater", "greater_equal", "not_equal", "logic_and", "logic_or", "logic_not", "select",
+	"sequence", "switch", "do_once", "flip_flop", "gate", "cooldown", "delay", "log",
+]
+const NAMES = [
+	"事件入口", "监听按键输入", "监听 Tag 变化", "监听自定义事件", "常量", "读取黑板", "写入黑板",
+	"读取私有变量", "写入私有变量", "事件参数", "加法", "小于", "相等", "条件分支", "业务调用", "发送事件",
+	"减法", "乘法", "除法", "取余", "一元运算", "最小值 / 最大值", "范围限制", "线性插值", "范围随机数",
+	"小于等于", "大于", "大于等于", "不相等", "逻辑与", "逻辑或", "逻辑非", "条件选择",
+	"顺序执行", "多路分支", "仅执行一次", "交替执行", "门控", "冷却", "延迟", "输出日志",
+]
+const MENU_GROUPS := {
+	"事件与监听": ["entry", "listen_input", "listen_tag", "listen_custom_event", "argument", "emit"],
+	"流程控制": Compiler.CONTROL,
+	"黑板与变量": ["constant", "read", "write", "variable", "set_variable"],
+	"数学运算": Compiler.ARITHMETIC + ["math_unary", "math_minmax", "clamp", "lerp", "random_range"],
+	"比较与逻辑": Compiler.COMPARISONS + ["logic_and", "logic_or", "logic_not", "select"],
+	"业务与调试": ["call", "log"],
+}
+const ARITHMETIC_LABELS := {"add": "加法 (+)", "sub": "减法 (-)", "mul": "乘法 (*)", "div": "除法 (/)", "mod": "取余 (%)"}
+const UNARY_LABELS := {"abs": "绝对值", "neg": "取反", "floor": "向下取整", "ceil": "向上取整", "round": "四舍五入", "sqrt": "平方根"}
+const MINMAX_LABELS := {"min": "最小值", "max": "最大值"}
+const DELAY_MODE_LABELS := {"ignore": "忽略重复触发", "reset": "重新计时"}
+const LOG_LEVEL_LABELS := {"debug": "调试", "info": "信息", "warn": "警告", "error": "错误"}
 const INPUT_MODE_OPTIONS := [
 	{"id": "pressed", "label": "按下"},
 	{"id": "released", "label": "松开"},
@@ -61,6 +86,19 @@ const PORT_LABELS = {
 	"blend_curve": "覆盖融合曲线",
 	"a": "A",
 	"b": "B",
+	"min": "下限",
+	"max": "上限",
+	"weight": "权重",
+	"duration": "时长（秒）",
+	"reset": "重置",
+	"open": "打开",
+	"close": "关闭",
+	"toggle": "切换",
+	"ready": "就绪",
+	"on_cooldown": "冷却中",
+	"cancel": "取消",
+	"completed": "完成",
+	"default": "其他",
 }
 const ACTION_LABELS := {
 	"notify": "业务通知",
@@ -76,6 +114,10 @@ const CATEGORY_LABELS := {
 const COMPARE_OP_OPTIONS := [
 	{"type": "less", "label": "小于 (<)"},
 	{"type": "equal", "label": "相等 (==)"},
+	{"type": "less_equal", "label": "小于等于 (<=)"},
+	{"type": "greater", "label": "大于 (>)"},
+	{"type": "greater_equal", "label": "大于等于 (>=)"},
+	{"type": "not_equal", "label": "不相等 (!=)"},
 ]
 const _LINK_ICON_SVG := '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6.5 9.5 9.5 6.5M5 7 3.2 8.8a2.3 2.3 0 0 0 3.3 3.3L8.3 10.3M11 9l1.8-1.8a2.3 2.3 0 0 0-3.3-3.3L7.7 5.7" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/></svg>'
 static var _link_icon_tex: Texture2D
@@ -215,6 +257,8 @@ var _key_section: VBoxContainer
 var _key_sep: HSeparator
 var _key_label: Label
 var _key_hint: Label
+var _blackboard_key_select: OptionButton
+var _blackboard_key_warning: Label
 var _type_section: VBoxContainer
 var _type_sep: HSeparator
 var _type_label: Label
@@ -222,6 +266,19 @@ var _type_hint: Label
 var _compare_op_section: VBoxContainer
 var _compare_op_sep: HSeparator
 var _compare_op_select: OptionButton
+var _arithmetic_op_select: OptionButton
+var _unary_op_select: OptionButton
+var _minmax_op_select: OptionButton
+var _sequence_count: SpinBox
+var _switch_section: VBoxContainer
+var _switch_case_edits: Array[LineEdit] = []
+var _switch_case_rows: Array[VBoxContainer] = []
+var _switch_add: Button
+var _start_closed: CheckBox
+var _delay_mode_select: OptionButton
+var _log_level_select: OptionButton
+var _log_tag: LineEdit
+var _config_sections: Dictionary = {}
 var _value_section: VBoxContainer
 var _value_sep: HSeparator
 var _value_label: Label
@@ -243,6 +300,7 @@ var _custom_event_key: LineEdit
 var _custom_event_timing_select: OptionButton
 var _inputs_section_wrap: VBoxContainer
 var _inputs_list: VBoxContainer
+var _manual_line_edits: Dictionary = {}
 var _form_status: Label
 var _form_valid_dot: Label
 var _form_valid_label: Label
@@ -261,6 +319,7 @@ var _status_hint: Label
 var _ports: Dictionary = {}
 var _back_button: Button
 var _node_menu: PopupMenu
+var _creation_menus: Dictionary = {}
 var _spawn_position: Vector2 = Vector2.INF
 var _menu_position: Vector2
 var _field_drop_menu: PopupMenu
@@ -386,6 +445,14 @@ func _ready() -> void:
 
 	_node_menu = PopupMenu.new()
 	add_child(_node_menu)
+	for category in MENU_GROUPS:
+		var submenu := PopupMenu.new()
+		_node_menu.add_child(submenu)
+		_creation_menus[category] = submenu
+		for kind in MENU_GROUPS[category]:
+			var index := KINDS.find(kind)
+			submenu.add_item(NAMES[index], index)
+		submenu.id_pressed.connect(_create_menu_node)
 	_node_menu.id_pressed.connect(func(id: int) -> void:
 		if id == 100: delete_selected()
 		elif id == 101:
@@ -407,10 +474,7 @@ func _ready() -> void:
 						gn.selected = true
 						_suppress_selection_events = prev_suppress
 				_select(target_id, true)
-		else:
-			_palette.select(id)
-			_spawn_position = _canvas_to_graph(_menu_position)
-			add_node())
+		else: _create_menu_node(id))
 	_field_drop_menu = PopupMenu.new()
 	add_child(_field_drop_menu)
 	_field_drop_menu.add_item("读取黑板", FieldAction.READ)
@@ -587,7 +651,22 @@ func _build_node_config_form() -> void:
 	_key.text_submitted.connect(func(_t: String) -> void: _apply_config())
 	_key.focus_exited.connect(_apply_config)
 	key_row.add_child(_key)
+	_blackboard_key_select = OptionButton.new()
+	_blackboard_key_select.name = "NodeBlackboardFieldSelect"
+	_blackboard_key_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_blackboard_key_select.fit_to_longest_item = false
+	_blackboard_key_select.clip_text = true
+	_blackboard_key_select.item_selected.connect(func(_index: int) -> void: _apply_config())
+	_blackboard_key_select.hide()
+	key_row.add_child(_blackboard_key_select)
 	_key_section.add_child(_wrap_drawer_row(key_row))
+	_blackboard_key_warning = Label.new()
+	_blackboard_key_warning.name = "NodeBlackboardFieldWarning"
+	_blackboard_key_warning.add_theme_font_size_override("font_size", 11)
+	_blackboard_key_warning.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+	_blackboard_key_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_blackboard_key_warning.hide()
+	_key_section.add_child(_blackboard_key_warning)
 	_key_hint = Label.new()
 	_key_hint.hide()
 	_key_section.add_child(_key_hint)
@@ -595,7 +674,7 @@ func _build_node_config_form() -> void:
 	_key_sep = _make_drawer_hairline()
 	_config_card_rows.add_child(_key_sep)
 
-	# Type row (constant / argument / add / less / equal)
+	# Value type row
 	_type_section = VBoxContainer.new()
 	_type_section.name = "NodeTypeSection"
 	_type_section.add_theme_constant_override("separation", 0)
@@ -617,7 +696,7 @@ func _build_node_config_form() -> void:
 	_type_sep = _make_drawer_hairline()
 	_config_card_rows.add_child(_type_sep)
 
-	# Compare operator row (only for less / equal)
+	# Comparison operator
 	_compare_op_section = VBoxContainer.new()
 	_compare_op_section.name = "NodeCompareOpSection"
 	_compare_op_section.add_theme_constant_override("separation", 0)
@@ -639,6 +718,8 @@ func _build_node_config_form() -> void:
 	_compare_op_sep = _make_drawer_hairline()
 	_compare_op_sep.hide()
 	_config_card_rows.add_child(_compare_op_sep)
+
+	_build_operation_sections()
 
 	# Constant value row
 	_value_section = VBoxContainer.new()
@@ -906,6 +987,163 @@ func _build_node_config_form() -> void:
 	_delete_node_button.pressed.connect(delete_selected)
 	footer_row.add_child(_delete_node_button)
 
+func _add_config_section(kinds: Array) -> VBoxContainer:
+	var section := VBoxContainer.new()
+	section.add_theme_constant_override("separation", 0)
+	section.hide()
+	_config_card_rows.add_child(section)
+	for kind in kinds: _config_sections[kind] = section
+	return section
+
+func _add_config_row(section: VBoxContainer, label: String, control: Control) -> void:
+	if section.get_child_count() > 0: section.add_child(_make_drawer_hairline())
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.add_child(_make_row_label(label))
+	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(control)
+	section.add_child(_wrap_drawer_row(row))
+
+func _add_config_option(section: VBoxContainer, label: String, choices: Dictionary) -> OptionButton:
+	var option := OptionButton.new()
+	for key in choices:
+		option.add_item(choices[key])
+		option.set_item_metadata(option.item_count - 1, key)
+	_add_config_row(section, label, option)
+	return option
+
+func _build_operation_sections() -> void:
+	_arithmetic_op_select = _add_config_option(_add_config_section(Compiler.ARITHMETIC), "运算符", ARITHMETIC_LABELS)
+	_arithmetic_op_select.item_selected.connect(func(index: int) -> void:
+		_change_operator(_arithmetic_op_select.get_item_metadata(index)))
+	_unary_op_select = _add_config_option(_add_config_section(["math_unary"]), "运算方式", UNARY_LABELS)
+	_minmax_op_select = _add_config_option(_add_config_section(["math_minmax"]), "取值方式", MINMAX_LABELS)
+	_delay_mode_select = _add_config_option(_add_config_section(["delay"]), "重复触发", DELAY_MODE_LABELS)
+	_sequence_count = SpinBox.new()
+	_sequence_count.min_value = 2
+	_sequence_count.max_value = 8
+	_sequence_count.step = 1
+	_sequence_count.value_changed.connect(func(_v: float) -> void: _apply_config())
+	_add_config_row(_add_config_section(["sequence"]), "执行路数", _sequence_count)
+
+	_switch_section = _add_config_section(["switch"])
+	_switch_add = Button.new()
+	_switch_add.text = "添加分支"
+	_switch_add.pressed.connect(_add_switch_case)
+	_add_config_row(_switch_section, "匹配项", _switch_add)
+
+	_start_closed = CheckBox.new()
+	_start_closed.text = "初始关闭"
+	_start_closed.toggled.connect(func(_checked: bool) -> void: _apply_config())
+	_add_config_row(_add_config_section(["do_once", "gate"]), "初始状态", _start_closed)
+
+	var log_section := _add_config_section(["log"])
+	_log_level_select = _add_config_option(log_section, "日志级别", LOG_LEVEL_LABELS)
+	_log_tag = LineEdit.new()
+	_log_tag.placeholder_text = "Graph"
+	_log_tag.text_submitted.connect(func(_text: String) -> void: _apply_config())
+	_log_tag.focus_exited.connect(_apply_config)
+	_add_config_row(log_section, "日志标签", _log_tag)
+	for option: OptionButton in [_unary_op_select, _minmax_op_select, _delay_mode_select, _log_level_select]:
+		option.item_selected.connect(func(_index: int) -> void: _apply_config())
+
+func _sync_operation_section(kind: String, config: Dictionary) -> void:
+	for section in _config_sections.values(): section.visible = section == _config_sections.get(kind)
+	_log_tag.editable = kind == "log"
+	if kind in Compiler.ARITHMETIC:
+		_select_option_by_metadata(_arithmetic_op_select, kind)
+	match kind:
+		"math_unary": _select_option_by_metadata(_unary_op_select, str(config.get("op", "abs")))
+		"math_minmax": _select_option_by_metadata(_minmax_op_select, str(config.get("op", "min")))
+		"sequence": _sequence_count.set_value_no_signal(config.count if config.get("count") is int else 2)
+		"switch": _sync_switch_cases(config.cases if config.get("cases") is Array else [])
+		"do_once", "gate": _start_closed.set_pressed_no_signal(config.get("start_closed", false) == true)
+		"delay": _select_option_by_metadata(_delay_mode_select, str(config.get("retrigger_mode", "ignore")))
+		"log":
+			_select_option_by_metadata(_log_level_select, str(config.get("level", "info")))
+			_log_tag.text = str(config.get("tag", ""))
+
+func _sync_switch_cases(cases: Array) -> void:
+	_switch_add.disabled = cases.size() >= 16
+	# Keep editors alive when the document refreshes while a case has focus.
+	while _switch_case_edits.size() < mini(cases.size(), 16):
+		var i := _switch_case_edits.size()
+		var edit := LineEdit.new()
+		_switch_case_edits.append(edit)
+		edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		edit.text_submitted.connect(func(value: String) -> void: _change_switch_case(i, value))
+		edit.focus_exited.connect(func() -> void: _change_switch_case(i, edit.text))
+		var remove := Button.new()
+		remove.text = "移除"
+		remove.pressed.connect(_remove_switch_case.bind(i))
+		var row := HBoxContainer.new()
+		row.add_child(edit)
+		row.add_child(remove)
+		var container := VBoxContainer.new()
+		container.add_theme_constant_override("separation", 0)
+		_add_config_row(container, "分支 %d" % (i + 1), row)
+		container.add_child(_make_drawer_hairline())
+		_switch_section.add_child(container)
+		_switch_case_rows.append(container)
+	for i in _switch_case_edits.size():
+		_switch_case_rows[i].visible = i < cases.size()
+		if i < cases.size(): _switch_case_edits[i].text = Values.value_text(cases[i])
+
+func _change_switch_case(index: int, text: String) -> void:
+	if _syncing_form or selected_id.is_empty() or document == null: return
+	var nodes: Array = document.nodes.duplicate(true)
+	for node in nodes:
+		if node.id != selected_id or node.type != "switch": continue
+		var cases: Array = node.config.cases
+		if index < 0 or index >= cases.size(): return
+		var parsed := Values.parse_value(text, node.config.get("value_type", TYPE_NIL))
+		if parsed.is_empty():
+			_set_form_error("匹配项必须为整数")
+			return
+		if cases[index] == parsed.value:
+			_update_drawer_validation_footer()
+			return
+		if parsed.value in cases:
+			_set_form_error("匹配项不能重复")
+			return
+		cases[index] = parsed.value
+		_commit(nodes, "编辑分支匹配项")
+
+func _add_switch_case() -> void:
+	if _syncing_form or selected_id.is_empty() or document == null: return
+	var nodes: Array = document.nodes.duplicate(true)
+	for node in nodes:
+		if node.id != selected_id or node.type != "switch": continue
+		var config: Dictionary = node.get_or_add("config", {})
+		if config.get("value_type") not in [TYPE_INT, TYPE_STRING]: config.value_type = TYPE_INT
+		if not config.get("cases") is Array: config.cases = []
+		var cases: Array = config.cases
+		if cases.size() >= 16: return
+		for i in range(cases.size() + 1):
+			var value: Variant = str(i) if node.config.value_type == TYPE_STRING else i
+			if value in cases: continue
+			cases.append(value)
+			_commit(nodes, "添加分支")
+			return
+
+func _remove_switch_case(index: int) -> void:
+	if _syncing_form or selected_id.is_empty() or document == null: return
+	var nodes: Array = document.nodes.duplicate(true)
+	for node in nodes:
+		if node.id != selected_id or node.type != "switch": continue
+		var cases: Array = node.config.cases
+		if index < 0 or index >= cases.size(): return
+		cases.remove_at(index)
+		# Port IDs use list indices. Retain the surviving cases' destinations.
+		var links: Dictionary = node.get("next", {})
+		links.erase("case_%d" % index)
+		for i in range(index, cases.size()):
+			var old := "case_%d" % (i + 1)
+			if links.has(old):
+				links["case_%d" % i] = links[old]
+				links.erase(old)
+		_commit(nodes, "移除分支")
+
 func _enter_tree() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -956,9 +1194,13 @@ func _restore_reparent_view() -> void:
 		_layout_markers()
 
 func _hide_popups() -> void:
+	for submenu in _creation_menus.values():
+		if is_instance_valid(submenu): submenu.hide()
 	if is_instance_valid(_node_menu): _node_menu.hide()
 	if is_instance_valid(_field_drop_menu): _field_drop_menu.hide()
-	for opt: OptionButton in [_type, _palette, _action_preset, _compare_op_select, _input_action_select, _input_mode_select, _tag_select, _tag_phase_select, _custom_event_timing_select]:
+	for opt: OptionButton in [_type, _palette, _action_preset, _blackboard_key_select, _compare_op_select,
+			_input_action_select, _input_mode_select, _tag_select, _tag_phase_select, _custom_event_timing_select,
+			_arithmetic_op_select, _unary_op_select, _minmax_op_select, _delay_mode_select, _log_level_select]:
 		if is_instance_valid(opt):
 			var popup: PopupMenu = opt.get_popup()
 			if is_instance_valid(popup): popup.hide()
@@ -1041,10 +1283,18 @@ func _node(id: String) -> Dictionary:
 	return {}
 
 func _input_names(node: Dictionary) -> Array:
+	if node.type in Compiler.ARITHMETIC or node.type in Compiler.COMPARISONS: return ["a", "b"]
 	match String(node.type):
 		"write", "set_variable": return ["value"]
 		"branch": return ["condition"]
-		"add", "less", "equal": return ["a", "b"]
+		"math_unary", "logic_not", "switch": return ["value"]
+		"cooldown", "delay": return ["duration"]
+		"log": return ["message"]
+		"clamp": return ["value", "min", "max"]
+		"lerp": return ["a", "b", "weight"]
+		"random_range": return ["min", "max"]
+		"select": return ["condition", "a", "b"]
+		"math_minmax", "logic_and", "logic_or": return ["a", "b"]
 		"call":
 			var action_name: Variant = node.get("config", {}).get("action")
 			var actions := _editor_actions()
@@ -1082,19 +1332,52 @@ func _display_inputs(node: Dictionary, resolved_types: Dictionary) -> Array:
 		if not names.has(key): names.append(key)
 	for key in node.get("inputs", {}).keys():
 		if not names.has(key): names.append(key)
+	var literals: Variant = node.get("config", {}).get("input_values")
+	if literals is Dictionary:
+		for key in literals:
+			if Types.identifier(key) and not names.has(key): names.append(key)
 	return names
+
+func _effective_input(value: Variant, port_type: int) -> Variant:
+	if port_type == TYPE_NIL or Types.matches(value, port_type): return value
+	return Types.convert(value, port_type).value
 
 func _port_tooltip(type: int, _has_default: bool = false, _default_value: Variant = null, _extra_hint: String = "") -> String:
 	if type not in Types.SUPPORTED: return UNRESOLVED_TYPE_TEXT
 	return "类型：" + Types.type_name(type)
 
-func _is_entry_like(node_type: String) -> bool:
-	return node_type == "entry" or node_type in LISTENER_KINDS
+func _exec_output_label(port: String, config: Dictionary) -> String:
+	if port.begins_with("then_"):
+		return "顺序 %d" % (port.substr(5).to_int() + 1)
+	if port.begins_with("case_") and config.get("cases") is Array:
+		var i := port.substr(5).to_int()
+		if i < config.cases.size(): return "匹配 %s" % var_to_str(config.cases[i])
+	return PORT_LABELS.get(port, port)
 
 func _node_summary(source: Dictionary) -> String:
 	var node_type := String(source.get("type", ""))
 	var config: Dictionary = source.get("config", {}) if source.get("config", {}) is Dictionary else {}
+	var type_name := Types.type_name(config.get("value_type", TYPE_NIL) if config.get("value_type") is int else TYPE_NIL)
+	if node_type in Compiler.ARITHMETIC or node_type in Compiler.COMPARISONS:
+		return type_name
 	match node_type:
+		"math_unary": return "%s · %s" % [UNARY_LABELS.get(config.get("op"), "请选择"), type_name]
+		"math_minmax": return "%s · %s" % [MINMAX_LABELS.get(config.get("op"), "请选择"), type_name]
+		"clamp", "random_range": return type_name
+		"lerp": return "A → B"
+		"logic_and": return "A 且 B"
+		"logic_or": return "A 或 B"
+		"logic_not": return "取反"
+		"select": return "%s · 真 A / 假 B" % type_name
+		"sequence": return "%s 路" % config.get("count", 2)
+		"switch": return "%s · %d 项" % [type_name, config.cases.size() if config.get("cases") is Array else 0]
+		"do_once", "gate": return "初始关闭" if config.get("start_closed", false) else "初始打开"
+		"flip_flop": return "A → B"
+		"cooldown": return "就绪 / 冷却中"
+		"delay": return DELAY_MODE_LABELS.get(config.get("retrigger_mode", "ignore"), "请选择")
+		"log":
+			var tag := str(config.get("tag", ""))
+			return "%s · %s" % [LOG_LEVEL_LABELS.get(config.get("level", "info"), "请选择"), tag if not tag.is_empty() else "Graph"]
 		"listen_input":
 			var action_id := String(config.get("action", "")).strip_edges()
 			var action_label := "未选择按键"
@@ -1184,30 +1467,31 @@ func _rebuild() -> void:
 		node.position_offset = source.get("position", Vector2(60 + index * 190, 80 + (index % 3) * 100))
 		node.selected = String(source.id) == selected_id
 		var pure: bool = source.type in Compiler.PURE
-		var entry_like := _is_entry_like(String(source.type))
 		var output_types: Dictionary = {}
 		if pure:
 			output_types["value"] = compiler.resolve_output_type(source, fields, variables)
 		var resolved_inputs := compiler.resolve_input_types(source, fields, variables, actions, events)
 		var resolved_defaults := compiler.resolve_input_defaults(source, actions)
-		var inputs: Array = []
-		var outputs: Array = []
+		var exec_inputs := Compiler.exec_inputs(source)
+		var exec_outputs := Compiler.exec_outputs(source)
+		var inputs := exec_inputs.duplicate()
+		var outputs := exec_outputs.duplicate()
 		var rows: Array = []
-		if pure:
-			outputs.append("value")
-			rows.append({"left": "", "right": "value", "data": true})
-		else:
-			var exits: Array = ["true", "false"] if source.type == "branch" else ["success", "failure"] if source.type == "call" else ["out"]
-			if not entry_like: inputs.append("@in")
-			for i in range(exits.size()):
-				rows.append({"left": "@in" if i == 0 and not entry_like else "", "right": exits[i], "data": false})
-				outputs.append(exits[i])
+		# Slot rows may be one-sided. Only enabled pins contribute a port index.
+		# Execution band comes first; data inputs and outputs share the data band below.
+		for i in range(maxi(exec_inputs.size(), exec_outputs.size())):
+			rows.append({"left": exec_inputs[i] if i < exec_inputs.size() else "",
+				"right": exec_outputs[i] if i < exec_outputs.size() else "", "data": false})
 		var input_types: Dictionary = {}
 		var input_keys := _display_inputs(source, resolved_inputs)
 		for key in input_keys:
 			input_types[key] = resolved_inputs.get(key, TYPE_NIL)
 			inputs.append(key)
-			rows.append({"left": key, "right": "", "data": true})
+		var data_outputs: Array = ["value"] if pure else []
+		outputs.append_array(data_outputs)
+		for i in range(maxi(input_keys.size(), data_outputs.size())):
+			rows.append({"left": input_keys[i] if i < input_keys.size() else "",
+				"right": data_outputs[i] if i < data_outputs.size() else "", "data": true})
 		var input_values: Dictionary = config.get("input_values", {}) if config.get("input_values", {}) is Dictionary else {}
 		var wired_inputs: Dictionary = source.get("inputs", {}) if source.get("inputs", {}) is Dictionary else {}
 		for i in range(rows.size()):
@@ -1217,7 +1501,7 @@ func _rebuild() -> void:
 			slot_row.add_theme_constant_override("separation", 8)
 			slot_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var left_label_text: String = PORT_LABELS.get(row.left, row.left)
-			var right_label_text: String = PORT_LABELS.get(row.right, row.right)
+			var right_label_text: String = PORT_LABELS.get(row.right, row.right) if row.data else _exec_output_label(row.right, config)
 			if not left_label_text.is_empty():
 				var l_lbl := Label.new()
 				l_lbl.text = left_label_text
@@ -1232,7 +1516,8 @@ func _rebuild() -> void:
 					chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 					chip.add_theme_stylebox_override("panel", WorkspaceTheme.soft_pill_surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(6, 1)))
 					var chip_lbl := Label.new()
-					chip_lbl.text = Values.value_text(input_values[row.left])
+					var effective: Variant = _effective_input(input_values[row.left], input_types[row.left])
+					chip_lbl.text = Values.value_text(effective) if effective != null else "类型不匹配"
 					chip_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 					chip_lbl.add_theme_font_override("font", WorkspaceTheme.mono_font())
 					chip_lbl.add_theme_font_size_override("font_size", 11)
@@ -1293,11 +1578,12 @@ func _rebuild() -> void:
 			var default_val: Variant = resolved_defaults.get(key) if has_default else null
 			var hint_text := String(port_hints.get(key, ""))
 			canvas.set_port_tooltip(node.name, inputs.find(key), false, _port_tooltip(input_types.get(key, TYPE_NIL), has_default, default_val, hint_text))
-		if pure:
-			canvas.set_port_tooltip(node.name, 0, true, _port_tooltip(output_types.get("value", TYPE_NIL)))
+		for key in data_outputs:
+			canvas.set_port_tooltip(node.name, outputs.find(key), true, _port_tooltip(output_types.get(key, TYPE_NIL)))
 		canvas.add_child(node)
-		preload("res://addons/ability_editor/editor/node_style.gd").apply(node, "event" if entry_like else "control" if source.type == "branch" else "data" if pure else "business")
+		preload("res://addons/ability_editor/editor/node_style.gd").apply(node, _node_category(source.type))
 		_ports[node.name] = {"id": String(source.id), "inputs": inputs, "outputs": outputs,
+			"exec_inputs": exec_inputs, "exec_outputs": exec_outputs,
 			"input_types": input_types, "output_types": output_types}
 		node.node_selected.connect(_on_graph_node_selected.bind(String(source.id)))
 		node.node_deselected.connect(_on_graph_node_deselected.bind(String(source.id)))
@@ -1329,6 +1615,12 @@ func _rebuild() -> void:
 			if is_instance_valid(config_drawer) and config_drawer.is_open() and config_drawer.get_content() == _node_form:
 				config_drawer.close_drawer(false)
 
+func _exec_target_id(target: Variant) -> String:
+	return str(target.get("node", "")) if target is Dictionary else str(target)
+
+func _exec_target_port(target: Variant) -> String:
+	return str(target.get("port", "")) if target is Dictionary else "@in"
+
 func _connect_edges(generation: int) -> void:
 	if generation != _rebuild_generation or not is_inside_tree() or not is_instance_valid(canvas): return
 	while not canvas.is_visible_in_tree():
@@ -1342,19 +1634,21 @@ func _connect_edges(generation: int) -> void:
 		var from_node := canvas.get_node_or_null(NodePath(String(node_name))) as GraphNode
 		if from_node == null: continue
 		for port in source.get("next", {}):
-			var target_name := _visual_name(String(source.next[port]))
-			if target_name == &"" or not ports.outputs.has(port): continue
+			var target_name := _visual_name(_exec_target_id(source.next[port]))
+			if target_name == &"" or not ports.exec_outputs.has(port): continue
 			var to_node := canvas.get_node_or_null(NodePath(String(target_name))) as GraphNode
 			if to_node == null: continue
-			var from_port: int = ports.outputs.find(port)
-			if from_port < 0 or from_port >= from_node.get_output_port_count() or to_node.get_input_port_count() < 1: continue
-			canvas.connect_node(node_name, from_port, target_name, 0)
+			var from_port: int = ports.exec_outputs.find(port)
+			var to_port: int = _ports[target_name].exec_inputs.find(_exec_target_port(source.next[port]))
+			if from_port < 0 or from_port >= from_node.get_output_port_count(): continue
+			if to_port < 0 or to_port >= to_node.get_input_port_count(): continue
+			canvas.connect_node(node_name, from_port, target_name, to_port)
 			if exec_filled != null:
 				from_node.set_slot_custom_icon_right(from_node.get_output_port_slot(from_port), exec_filled)
-				to_node.set_slot_custom_icon_left(to_node.get_input_port_slot(0), exec_filled)
+				to_node.set_slot_custom_icon_left(to_node.get_input_port_slot(to_port), exec_filled)
 		for port in source.get("inputs", {}):
 			var from_name := _visual_name(String(source.inputs[port]))
-			if from_name == &"" or not ports.inputs.has(port): continue
+			if from_name == &"" or not ports.input_types.has(port): continue
 			var from_ports: Dictionary = _ports[from_name]
 			if not from_ports.outputs.has("value"): continue
 			var source_node := canvas.get_node_or_null(NodePath(String(from_name))) as GraphNode
@@ -1558,10 +1852,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			if vp != null: vp.set_input_as_handled()
 
 func _node_category(node_type: String) -> String:
-	if _is_entry_like(node_type): return "event"
-	if node_type == "branch": return "control"
-	if node_type in Compiler.PURE: return "data"
-	return "business"
+	return Compiler.category(node_type)
 
 func _node_accent(node_type: String) -> Color:
 	return WorkspaceTheme.bp_color(_node_category(node_type))
@@ -1603,18 +1894,6 @@ func _format_key_hint(node_type: String, _config: Dictionary = {}) -> String:
 				for ev in document.events.keys(): custom.append(String(ev))
 				return "已声明事件：" + ", ".join(custom)
 			return "请在画布右键「图变量与事件配置」中声明业务事件"
-		"read", "write":
-			if schema == null:
-				return "尚未绑定共享黑板"
-			var names := PackedStringArray()
-			for key in schema.ordered_keys():
-				var field: Variant = schema.fields.get(key)
-				if node_type == "write" and not (field is Dictionary and bool(field.get("writable", true))):
-					continue
-				names.append(String(key))
-			if names.is_empty():
-				return "当前共享黑板没有可写字段" if node_type == "write" else "当前共享黑板尚未定义字段"
-			return ("可写黑板字段：" if node_type == "write" else "可用黑板字段：") + ", ".join(names)
 		"variable", "set_variable":
 			if document != null and document.variables is Dictionary and not document.variables.is_empty():
 				var vars := PackedStringArray()
@@ -1647,6 +1926,66 @@ func _open_input_map_editor() -> void:
 
 func _open_tag_manager() -> void:
 	TagBridge.open_manager()
+
+func _is_blackboard_field_available(field: Variant, node_type: String) -> bool:
+	return (field is Dictionary and field.get("type") in Types.SUPPORTED
+		and (node_type != "write" or bool(field.get("writable", true))))
+
+func _blackboard_field_keys(node_type: String) -> Array[String]:
+	var keys: Array[String] = []
+	if schema == null: return keys
+	for key in schema.ordered_keys():
+		if _is_blackboard_field_available(schema.fields.get(key), node_type):
+			keys.append(String(key))
+	return keys
+
+func _populate_blackboard_field_options(node_type: String, current_key: String) -> void:
+	var option := _blackboard_key_select
+	option.clear()
+	var keys := _blackboard_field_keys(node_type)
+	option.disabled = keys.is_empty()
+	var warning_text := ""
+	if schema == null:
+		option.add_item("未绑定共享黑板" if current_key.is_empty() else "未绑定共享黑板（%s）" % current_key)
+		option.set_item_metadata(0, current_key)
+		option.select(0)
+		warning_text = "当前蓝图尚未绑定共享黑板，请先选择对象配置或新建黑板。"
+	else:
+		if current_key.is_empty():
+			if not keys.is_empty():
+				option.add_item("请选择黑板字段…")
+				warning_text = "请选择一个黑板字段。"
+			elif node_type == "write":
+				option.add_item("暂无可写黑板字段")
+				warning_text = "请在右侧黑板面板中添加字段或将已有字段设为可写。"
+			else:
+				option.add_item("暂无可用黑板字段")
+				warning_text = "请在右侧黑板面板中添加字段。"
+			option.set_item_metadata(0, "")
+			option.set_item_disabled(0, true)
+		for key in keys:
+			var field: Dictionary = schema.fields[key]
+			var writable := bool(field.get("writable", true))
+			var type_label: String = Values.LABELS[Types.SUPPORTED.find(field.type)]
+			var idx := option.item_count
+			option.add_item("%s · %s" % [key, type_label] + ("" if writable else " · 只读"))
+			option.set_item_metadata(idx, key)
+			option.set_item_tooltip(idx, "%s (%s · %s)" % [key, Types.type_name(field.type), "可写" if writable else "只读"])
+		if not _select_option_by_metadata(option, current_key):
+			var field: Variant = schema.fields.get(current_key)
+			var idx := option.item_count
+			if node_type == "write" and field is Dictionary and not bool(field.get("writable", true)):
+				option.add_item("只读字段：%s" % current_key)
+				warning_text = "黑板字段「%s」为只读，无法写入，请重新选择可写字段。" % current_key
+			else:
+				option.add_item("未知字段：%s" % current_key)
+				warning_text = "共享黑板中不存在字段「%s」，请重新选择。" % current_key
+			option.set_item_metadata(idx, current_key)
+			option.set_item_tooltip(idx, warning_text)
+			option.select(idx)
+	_blackboard_key_warning.text = warning_text
+	_blackboard_key_warning.visible = not warning_text.is_empty()
+	option.tooltip_text = warning_text if not warning_text.is_empty() else option.get_item_tooltip(option.selected)
 
 func _populate_input_action_options(current_action: String) -> void:
 	if not is_instance_valid(_input_action_select): return
@@ -1776,26 +2115,35 @@ func _on_type_selected(index: int) -> void:
 		if Values.parse_value(_value.text, target_type).is_empty():
 			_value.text = Values.value_text(Values.DEFAULTS[index])
 		_apply_config()
-	elif node_type in ["argument", "add", "less", "equal"]:
+	elif _has_value_type(node_type):
 		_apply_config()
 
+func _has_value_type(kind: String) -> bool:
+	return kind in Compiler.TYPED_OPERANDS or kind in ["argument", "switch"]
+
+func _allowed_types(kind: String, config: Dictionary) -> Array:
+	if kind == "switch": return [TYPE_INT, TYPE_STRING]
+	if kind == "math_unary" and config.get("op") not in ["abs", "neg"]: return [TYPE_FLOAT]
+	if kind in Compiler.TYPED_OPERANDS and kind not in ["equal", "not_equal", "select"]:
+		return [TYPE_INT, TYPE_FLOAT]
+	return Types.SUPPORTED
+
 func _on_compare_op_selected(index: int) -> void:
-	if _syncing_form or selected_id.is_empty() or document == null or not is_instance_valid(_compare_op_select): return
-	var next_type := String(_compare_op_select.get_item_metadata(index))
-	if next_type not in ["less", "equal"]: return
+	_change_operator(_compare_op_select.get_item_metadata(index))
+
+func _change_operator(next_type: String) -> void:
+	if _syncing_form or selected_id.is_empty() or document == null: return
 	var nodes: Array = document.nodes.duplicate(true)
-	var changed := false
 	for node in nodes:
-		if String(node.id) != selected_id: continue
-		if String(node.get("type", "")) == next_type: return
-		node["type"] = next_type
+		if node.id != selected_id or node.type == next_type: continue
+		var group := Compiler.COMPARISONS if node.type in Compiler.COMPARISONS else Compiler.ARITHMETIC
+		if node.type not in group or next_type not in group: return
+		node.type = next_type
 		var cfg: Dictionary = node.get("config", {})
-		if next_type == "less" and int(cfg.get("value_type", TYPE_INT)) not in [TYPE_INT, TYPE_FLOAT]:
+		if cfg.get("value_type") not in _allowed_types(next_type, cfg):
 			cfg["value_type"] = TYPE_INT
 			node["config"] = cfg
-		changed = true
-	if changed:
-		_commit(nodes, "修改比较方式")
+		_commit(nodes, "修改运算符")
 
 func _set_form_error(message: String) -> void:
 	if is_instance_valid(_form_status):
@@ -1833,14 +2181,17 @@ func _commit_manual_input(port_key: String, value: Variant, remove_value: bool =
 	var changed := false
 	for node in nodes:
 		if String(node.id) != selected_id: continue
-		var cfg: Dictionary = node.get("config", {}).duplicate(true)
-		var ivals: Dictionary = cfg.get("input_values", {}).duplicate(true) if cfg.get("input_values", {}) is Dictionary else {}
+		# A converted value can have a different type from the source literal.
+		var cfg := {}
+		cfg.assign(node.get("config", {}))
+		var ivals := {}
+		if cfg.get("input_values") is Dictionary: ivals.assign(cfg.input_values)
 		if remove_value:
 			if ivals.has(port_key):
 				ivals.erase(port_key)
 				changed = true
 		else:
-			if not ivals.has(port_key) or ivals[port_key] != value:
+			if not ivals.has(port_key) or typeof(ivals[port_key]) != typeof(value) or ivals[port_key] != value:
 				ivals[port_key] = value
 				changed = true
 		if changed:
@@ -1855,13 +2206,16 @@ func _commit_manual_input(port_key: String, value: Variant, remove_value: bool =
 func _rebuild_drawer_inputs(node: Dictionary) -> void:
 	if not is_instance_valid(_inputs_section_wrap) or not is_instance_valid(_inputs_list):
 		return
+	_manual_line_edits.clear()
 	for child in _inputs_list.get_children():
 		_inputs_list.remove_child(child)
 		child.queue_free()
 	var fields: Dictionary = schema.fields if schema != null else {}
 	var variables: Dictionary = document.variables if document != null and document.variables is Dictionary else {}
 	var compiler := Compiler.new()
-	var resolved_inputs := compiler.resolve_input_types(node, fields, variables, _editor_actions(), _editor_events())
+	var actions := _editor_actions()
+	var resolved_inputs := compiler.resolve_input_types(node, fields, variables, actions, _editor_events())
+	var defaults := compiler.resolve_input_defaults(node, actions)
 	var input_keys := _display_inputs(node, resolved_inputs)
 	if input_keys.is_empty():
 		_inputs_section_wrap.hide()
@@ -1932,13 +2286,16 @@ func _rebuild_drawer_inputs(node: Dictionary) -> void:
 			row.add_child(badge)
 		else:
 			var has_manual := manual_values.has(port_key)
-			var manual_val: Variant = manual_values.get(port_key) if has_manual else null
+			var effective: Variant = _effective_input(manual_values.get(port_key, defaults.get(port_key)), port_type)
+			var has_value := effective != null
+			if defaults.has(port_key):
+				name_lbl.tooltip_text += "\n默认值：" + var_to_str(defaults[port_key])
 			match port_type:
 				TYPE_BOOL:
 					var chk := CheckBox.new()
 					chk.name = "ManualInput_%s" % port_key
-					chk.text = "true" if (has_manual and bool(manual_val)) else "false"
-					chk.button_pressed = has_manual and bool(manual_val)
+					chk.text = "true" if effective == true else "false"
+					chk.button_pressed = effective == true
 					chk.focus_mode = Control.FOCUS_NONE
 					chk.toggled.connect(func(pressed: bool) -> void:
 						chk.text = "true" if pressed else "false"
@@ -1954,7 +2311,8 @@ func _rebuild_drawer_inputs(node: Dictionary) -> void:
 					spin.rounded = true
 					spin.allow_greater = true
 					spin.allow_lesser = true
-					spin.set_value_no_signal(int(manual_val) if has_manual else 0)
+					spin.set_value_no_signal(effective if has_value else 0)
+					_manual_line_edits[port_key] = spin.get_line_edit()
 					spin.get_line_edit().alignment = HORIZONTAL_ALIGNMENT_RIGHT
 					spin.value_changed.connect(func(v: float) -> void:
 						_commit_manual_input(port_key, int(roundi(v))))
@@ -1968,7 +2326,8 @@ func _rebuild_drawer_inputs(node: Dictionary) -> void:
 					spin.step = 0.01
 					spin.allow_greater = true
 					spin.allow_lesser = true
-					spin.set_value_no_signal(float(manual_val) if has_manual else 0.0)
+					spin.set_value_no_signal(effective if has_value else 0.0)
+					_manual_line_edits[port_key] = spin.get_line_edit()
 					spin.get_line_edit().alignment = HORIZONTAL_ALIGNMENT_RIGHT
 					spin.value_changed.connect(func(v: float) -> void:
 						_commit_manual_input(port_key, v))
@@ -1979,9 +2338,14 @@ func _rebuild_drawer_inputs(node: Dictionary) -> void:
 					edit.custom_minimum_size = Vector2(116, 26)
 					edit.alignment = HORIZONTAL_ALIGNMENT_RIGHT if port_type in [TYPE_VECTOR2, TYPE_VECTOR3] else HORIZONTAL_ALIGNMENT_LEFT
 					edit.placeholder_text = "x, y" if port_type == TYPE_VECTOR2 else ("x, y, z" if port_type == TYPE_VECTOR3 else "输入值")
-					edit.text = Values.value_text(manual_val) if has_manual else ""
+					_manual_line_edits[port_key] = edit
+					edit.text = Values.value_text(effective) if has_value else ""
+					if port_type == TYPE_STRING and has_value and edit.text.is_empty():
+						edit.placeholder_text = "空文本"
+					var original_text := edit.text
 					var commit_text := func() -> void:
 						var txt := edit.text
+						if txt == original_text and has_value: return
 						if txt.is_empty() and port_type != TYPE_STRING:
 							_commit_manual_input(port_key, null, true)
 							return
@@ -1996,6 +2360,19 @@ func _rebuild_drawer_inputs(node: Dictionary) -> void:
 					edit.text_submitted.connect(func(_t: String) -> void: commit_text.call())
 					edit.focus_exited.connect(commit_text)
 					row.add_child(edit)
+			# A missing port needs an explicit way to commit even a zero or false.
+			if has_manual or (not has_value and port_type in Types.SUPPORTED):
+				var action := Button.new()
+				action.focus_mode = Control.FOCUS_NONE
+				action.text = "重置" if has_manual else "填入"
+				if has_manual:
+					action.tooltip_text = "恢复默认值" if defaults.has(port_key) else "清除输入值"
+					action.pressed.connect(_commit_manual_input.bind(port_key, null, true))
+				else:
+					var initial: Variant = Values.DEFAULTS[Types.SUPPORTED.find(port_type)]
+					action.tooltip_text = "使用 %s" % var_to_str(initial)
+					action.pressed.connect(_commit_manual_input.bind(port_key, initial))
+				row.add_child(action)
 		_inputs_list.add_child(_wrap_drawer_row(row))
 
 func _select(id: String, open_drawer: bool = true) -> void:
@@ -2015,9 +2392,20 @@ func _select(id: String, open_drawer: bool = true) -> void:
 	_key.text = str(config.get("key", config.get("event", config.get("action", ""))))
 	_type.select(type_index)
 	_value.text = Values.value_text(config.get("value", 0))
-	_key.editable = node_type in ["entry", "read", "write", "variable", "set_variable", "argument", "call", "emit"]
+	var is_blackboard := node_type in ["read", "write"]
+	_key.editable = node_type in ["entry", "variable", "set_variable", "argument", "call", "emit"]
+	_key.visible = _key.editable
+	_blackboard_key_select.visible = is_blackboard
+	if is_blackboard:
+		_populate_blackboard_field_options(node_type, String(config.get("key", "")))
+	else:
+		_blackboard_key_warning.hide()
 	_value.editable = node_type == "constant"
-	_type.disabled = node_type not in ["constant", "argument", "add", "less", "equal"]
+	_type.disabled = node_type != "constant" and not _has_value_type(node_type)
+	var allowed := _allowed_types(node_type, config)
+	for i in range(Types.SUPPORTED.size()):
+		_type.set_item_disabled(i, Types.SUPPORTED[i] not in allowed)
+	_sync_operation_section(node_type, config)
 	_syncing_form = false
 
 	_set_form_error("")
@@ -2027,7 +2415,7 @@ func _select(id: String, open_drawer: bool = true) -> void:
 		_node_id_label.text = "ID: %s" % id
 
 	if is_instance_valid(_key_section):
-		_key_section.visible = _key.editable
+		_key_section.visible = _key.editable or is_blackboard
 		var show_preset := (node_type == "call")
 		var preset_wrap := _action_preset_row.get_parent() as Control if is_instance_valid(_action_preset_row) else null
 		if is_instance_valid(preset_wrap):
@@ -2053,12 +2441,8 @@ func _select(id: String, open_drawer: bool = true) -> void:
 			"emit":
 				_key_label.text = "事件名"
 				_key.placeholder_text = "自定义事件名"
-			"read":
+			"read", "write":
 				_key_label.text = "黑板字段名"
-				_key.placeholder_text = "共享黑板字段"
-			"write":
-				_key_label.text = "黑板字段名"
-				_key.placeholder_text = "可写黑板字段"
 			"variable", "set_variable":
 				_key_label.text = "私有变量名"
 				_key.placeholder_text = "图变量名"
@@ -2075,12 +2459,13 @@ func _select(id: String, open_drawer: bool = true) -> void:
 		match node_type:
 			"constant": _type_label.text = "常量类型"
 			"argument": _type_label.text = "参数类型"
-			"add": _type_label.text = "运算类型"
-			"less", "equal": _type_label.text = "比较类型"
-		_type.tooltip_text = "仅支持整数 (int) 或小数 (float)" if node_type in ["add", "less"] else ""
+			"switch": _type_label.text = "匹配类型"
+			"select": _type_label.text = "结果类型"
+			_: _type_label.text = "比较类型" if node_type in Compiler.COMPARISONS else "运算类型"
+		_type.tooltip_text = "可选类型：" + " / ".join(allowed.map(Types.type_name))
 
 	if is_instance_valid(_compare_op_section):
-		var is_cmp := node_type in ["less", "equal"]
+		var is_cmp := node_type in Compiler.COMPARISONS
 		_compare_op_section.visible = is_cmp
 		if is_cmp:
 			_syncing_form = true
@@ -2143,33 +2528,29 @@ func _select(id: String, open_drawer: bool = true) -> void:
 	var show_type := is_instance_valid(_type_section) and _type_section.visible
 	var show_cmp := is_instance_valid(_compare_op_section) and _compare_op_section.visible
 	var show_val := is_instance_valid(_value_section) and _value_section.visible
-	var show_listener := node_type in LISTENER_KINDS
+	var show_extra := node_type in LISTENER_KINDS or _config_sections.has(node_type)
 	if is_instance_valid(_key_sep):
-		_key_sep.visible = show_key and (show_type or show_cmp or show_val or show_listener)
+		_key_sep.visible = show_key and (show_type or show_cmp or show_val or show_extra)
 	if is_instance_valid(_type_sep):
-		_type_sep.visible = show_type and (show_cmp or show_val or show_listener)
+		_type_sep.visible = show_type and (show_cmp or show_val or show_extra)
 	if is_instance_valid(_compare_op_sep):
-		_compare_op_sep.visible = show_cmp and (show_val or show_listener)
+		_compare_op_sep.visible = show_cmp and (show_val or show_extra)
 	if is_instance_valid(_value_sep):
-		_value_sep.visible = show_val and show_listener
+		_value_sep.visible = show_val and show_extra
 
 	if is_instance_valid(_config_section_wrap):
-		var has_cfg_props := show_key or show_type or show_cmp or show_val or show_listener
+		var has_cfg_props := show_key or show_type or show_cmp or show_val or show_extra
 		_config_section_wrap.visible = has_cfg_props
 
+	_syncing_form = true
 	_rebuild_drawer_inputs(node)
+	_syncing_form = false
 	_update_drawer_validation_footer()
 
 	if open_drawer and is_instance_valid(config_drawer):
 		var summary := _node_summary(node)
 		var cat_label := String(CATEGORY_LABELS.get(_node_category(node_type), "节点"))
-		var node_caption := kind_label
-		if node_type == "less":
-			node_caption = "%s比较 (<)" % Values.LABELS[type_index]
-		elif node_type == "equal":
-			node_caption = "%s比较 (==)" % Values.LABELS[type_index]
-		elif not summary.is_empty():
-			node_caption = "%s · %s" % [kind_label, summary]
+		var node_caption := "%s · %s" % [kind_label, summary] if not summary.is_empty() else kind_label
 		config_drawer.open_content("节点配置", "%s · %s" % [node_caption, cat_label], _node_form, _node_accent(node_type), false)
 
 func _commit(nodes: Array, title: String) -> void:
@@ -2197,10 +2578,22 @@ func add_node() -> void:
 			config = {"tag_id": default_tag_id, "phase": "added"}
 		"listen_custom_event": config = {"event_key": "custom_event", "timing": "begin"}
 		"constant": config.value = 0
-		"read", "write", "variable", "set_variable": config.key = "field"
+		"read", "write":
+			var keys := _blackboard_field_keys(kind)
+			config.key = keys[0] if not keys.is_empty() else ""
+		"variable", "set_variable": config.key = "field"
 		"argument": config = {"key": "delta", "value_type": TYPE_FLOAT}
-		"add", "less", "equal": config.value_type = TYPE_INT
+		"math_unary": config = {"op": "abs", "value_type": TYPE_INT}
+		"math_minmax": config = {"op": "min", "value_type": TYPE_INT}
+		"sequence": config.count = 2
+		"switch": config = {"value_type": TYPE_INT, "cases": [0, 1]}
+		"do_once", "gate": config.start_closed = false
+		"cooldown": config.input_values = {"duration": 1.0}
+		"delay": config = {"retrigger_mode": "ignore", "input_values": {"duration": 0.5}}
+		"log": config = {"level": "info", "tag": ""}
 		"call": config.action = "notify"
+		_:
+			if _has_value_type(kind): config.value_type = TYPE_INT
 	var offset := maxi(0, document.nodes.size() - 2)
 	var position := _spawn_position if _spawn_position.is_finite() else canvas.scroll_offset + Vector2(360 + (offset % 3) * 280, 100 + (offset / 3) * 190)
 	_spawn_position = Vector2.INF
@@ -2215,7 +2608,7 @@ func _append_node(kind: String, config: Dictionary, position: Vector2) -> void:
 	_commit(nodes, "新增蓝图节点")
 
 func _apply_config() -> void:
-	if selected_id.is_empty() or document == null: return
+	if _syncing_form or selected_id.is_empty() or document == null: return
 	var nodes: Array = document.nodes.duplicate(true)
 	var changed := false
 	for node in nodes:
@@ -2231,7 +2624,17 @@ func _apply_config() -> void:
 					return
 				config.value = value.value
 			"entry", "emit": config.event = _key.text.strip_edges()
-			"read", "write", "variable", "set_variable", "argument": config.key = _key.text.strip_edges()
+			"read", "write":
+				if _blackboard_key_select.selected < 0: return
+				config.key = String(_blackboard_key_select.get_selected_metadata())
+				if node.type == "write" and config.key != original_config.get("key", "") and schema != null:
+					var field: Variant = schema.fields.get(config.key)
+					var inputs: Variant = config.get("input_values")
+					if (inputs is Dictionary and inputs.has("value") and _is_blackboard_field_available(field, "write")
+							and not Types.matches(inputs.value, field.type)):
+						inputs.erase("value")
+						if inputs.is_empty(): config.erase("input_values")
+			"variable", "set_variable", "argument": config.key = _key.text.strip_edges()
 			"call": config.action = _key.text.strip_edges()
 			"listen_input":
 				if is_instance_valid(_input_hold_spin):
@@ -2269,7 +2672,33 @@ func _apply_config() -> void:
 					selected_timing = String(_custom_event_timing_select.get_item_metadata(_custom_event_timing_select.selected))
 				config["event_key"] = event_key
 				config["timing"] = selected_timing
-		if node.type in ["argument", "add", "less", "equal"]: config.value_type = type
+			"math_unary":
+				config.op = _unary_op_select.get_item_metadata(_unary_op_select.selected)
+				if config.op not in ["abs", "neg"]: type = TYPE_FLOAT
+			"math_minmax":
+				config.op = _minmax_op_select.get_item_metadata(_minmax_op_select.selected)
+			"sequence":
+				config.count = int(_sequence_count.value)
+				for i in range(config.count, 8):
+					node.get("next", {}).erase("then_%d" % i)
+			"switch":
+				if type != config.get("value_type"):
+					var cases := []
+					var old_cases: Array = config.cases if config.get("cases") is Array else []
+					for item in old_cases:
+						var parsed := Values.parse_value(Values.value_text(item), type)
+						if parsed.is_empty() or parsed.value in cases:
+							_type.select(Types.SUPPORTED.find(config.get("value_type")))
+							_set_form_error("请先将匹配项改为互不重复的整数")
+							return
+						cases.append(parsed.value)
+					config.cases = cases
+			"do_once", "gate": config.start_closed = _start_closed.button_pressed
+			"delay": config.retrigger_mode = _delay_mode_select.get_item_metadata(_delay_mode_select.selected)
+			"log":
+				config.level = _log_level_select.get_item_metadata(_log_level_select.selected)
+				config.tag = _log_tag.text
+		if _has_value_type(node.type): config.value_type = type
 		if config != original_config:
 			node.config = config
 			changed = true
@@ -2277,13 +2706,22 @@ func _apply_config() -> void:
 	if not changed: return
 	_commit(nodes, "编辑蓝图节点配置")
 
+func _matching_port_kinds(from: StringName, from_port: int, to: StringName, to_port: int) -> bool:
+	if not _ports.has(from) or not _ports.has(to): return false
+	var source: Dictionary = _ports[from]
+	var target: Dictionary = _ports[to]
+	if from_port < 0 or from_port >= source.outputs.size(): return false
+	if to_port < 0 or to_port >= target.inputs.size(): return false
+	# Execution ports precede data ports on each side, independent of slot rows.
+	return (from_port < source.exec_outputs.size()) == (to_port < target.exec_inputs.size())
+
 func _connect(from: StringName, from_port: int, to: StringName, to_port: int) -> void:
+	if not _matching_port_kinds(from, from_port, to, to_port): return
 	var a: Dictionary = _ports[from]
 	var b: Dictionary = _ports[to]
 	var output: String = a.outputs[from_port]
 	var input: String = b.inputs[to_port]
-	var data := output == "value"
-	if data == (input == "@in"): return
+	var data: bool = from_port >= a.exec_outputs.size()
 	if data:
 		var source_type: int = a.output_types.get(output, TYPE_NIL)
 		var target_type: int = b.input_types.get(input, TYPE_NIL)
@@ -2298,20 +2736,32 @@ func _connect(from: StringName, from_port: int, to: StringName, to_port: int) ->
 	var nodes: Array = document.nodes.duplicate(true)
 	for node in nodes:
 		if String(node.id) == (b.id if data else a.id):
-			var map: Dictionary = node.get("inputs" if data else "next", {}).duplicate()
-			map[input if data else output] = a.id if data else b.id
+			# Legacy next maps may be typed String -> String. Named links need mixed values.
+			var map := {}
+			map.assign(node.get("inputs" if data else "next", {}))
+			if data:
+				map[input] = a.id
+			else:
+				map[output] = b.id if input == "@in" else {"node": b.id, "port": input}
 			node["inputs" if data else "next"] = map
 	_commit(nodes, "连接蓝图节点")
 
 func _disconnect(from: StringName, from_port: int, to: StringName, to_port: int) -> void:
+	if not _matching_port_kinds(from, from_port, to, to_port): return
 	var a: Dictionary = _ports[from]
 	var b: Dictionary = _ports[to]
-	var data: bool = a.outputs[from_port] == "value"
+	var data: bool = from_port >= a.exec_outputs.size()
 	var nodes: Array = document.nodes.duplicate(true)
 	for node in nodes:
 		if String(node.id) == (b.id if data else a.id):
 			var map: Dictionary = node.get("inputs" if data else "next", {}).duplicate()
-			map.erase(b.inputs[to_port] if data else a.outputs[from_port])
+			if data:
+				if map.get(b.inputs[to_port]) != a.id: return
+				map.erase(b.inputs[to_port])
+			else:
+				var target: Variant = map.get(a.outputs[from_port])
+				if _exec_target_id(target) != b.id or _exec_target_port(target) != b.inputs[to_port]: return
+				map.erase(a.outputs[from_port])
 			node["inputs" if data else "next"] = map
 	_commit(nodes, "断开蓝图连线")
 
@@ -2334,7 +2784,8 @@ func _delete_nodes(names: Array[StringName]) -> void:
 		for field in ["inputs", "next"]:
 			var links: Dictionary = node.get(field, {})
 			for key in links.keys():
-				if String(links[key]) in ids: links.erase(key)
+				var target := _exec_target_id(links[key]) if field == "next" else String(links[key])
+				if target in ids: links.erase(key)
 		nodes.append(node)
 	selected_id = ""
 	_open_drawer_on_rebuild = false
@@ -2358,10 +2809,16 @@ func validate_graph() -> PackedStringArray:
 		_update_drawer_validation_footer()
 	return compiler.errors
 
+func _create_menu_node(id: int) -> void:
+	if id < 0 or id >= KINDS.size(): return
+	_palette.select(id)
+	_spawn_position = _canvas_to_graph(_menu_position)
+	add_node()
+
 func _popup_nodes(position: Vector2) -> void:
 	_menu_position = position
 	_menu_target_id = ""
-	_node_menu.clear()
+	_node_menu.clear(false)
 	var over_node := false
 	var prev_suppress := _suppress_selection_events
 	_suppress_selection_events = true
@@ -2376,7 +2833,9 @@ func _popup_nodes(position: Vector2) -> void:
 		_node_menu.add_item("配置节点", 102)
 		_node_menu.add_item("删除所选节点", 100)
 	else:
-		for i in range(NAMES.size()): _node_menu.add_item(NAMES[i], i)
+		for category in _creation_menus:
+			var submenu: PopupMenu = _creation_menus[category]
+			_node_menu.add_submenu_item(category, submenu.name)
 	_node_menu.add_separator()
 	_node_menu.add_item("图变量与事件配置", 101)
 	_node_menu.position = Vector2i(canvas.get_screen_transform() * position)
@@ -2588,9 +3047,9 @@ func _draw_runtime_debug(layer: Control) -> void:
 		var from_node := canvas.get_node_or_null(NodePath(String(from_name))) as GraphNode
 		var to_node := canvas.get_node_or_null(NodePath(String(to_name))) as GraphNode
 		if from_node == null or to_node == null: continue
-		var from_port: int = _ports[from_name].outputs.find(String(edge.get("from_port", "out")))
-		var to_port := 0
-		if from_port < 0 or from_port >= from_node.get_output_port_count() or to_port >= to_node.get_input_port_count():
+		var from_port: int = _ports[from_name].exec_outputs.find(String(edge.get("from_port", "out")))
+		var to_port: int = _ports[to_name].exec_inputs.find(String(edge.get("to_port", "@in")))
+		if from_port < 0 or to_port < 0 or from_port >= from_node.get_output_port_count() or to_port >= to_node.get_input_port_count():
 			continue
 		var start: Vector2 = from_node.position + from_node.get_output_port_position(from_port) * from_node.scale
 		var end: Vector2 = to_node.position + to_node.get_input_port_position(to_port) * to_node.scale

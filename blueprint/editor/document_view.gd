@@ -328,17 +328,27 @@ func set_status(message: String, is_error: bool = false) -> void:
 
 func _focused_line_edits() -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
-	for field in [editor._name, editor._key, editor._value, editor._custom_event_key]:
+	var fields := [editor._name, editor._key, editor._value, editor._custom_event_key, editor._log_tag]
+	if is_instance_valid(editor._sequence_count):
+		fields.append(editor._sequence_count.get_line_edit())
+	fields.append_array(editor._switch_case_edits)
+	fields.append_array(editor._manual_line_edits.values())
+	for field in fields:
 		if not is_instance_valid(field) or not field.has_focus(): continue
-		result.append({"control": field, "text": field.text, "caret": field.caret_column,
-			"from": field.get_selection_from_column(), "to": field.get_selection_to_column()})
+		var has_selection: bool = field.has_selection()
+		result.append({"control": field, "input": editor._manual_line_edits.find_key(field),
+			"text": field.text, "caret": field.caret_column,
+			"from": field.get_selection_from_column() if has_selection else 0,
+			"to": field.get_selection_to_column() if has_selection else 0})
 	return result
 
 
 func _restore_line_edits(fields: Array) -> void:
 	for entry in fields:
-		var field: LineEdit = entry.control
+		# Input rows are recreated by set_graph. Resolve the replacement by port.
+		var field: LineEdit = editor._manual_line_edits.get(entry.input) if entry.input != null else entry.control
 		if not is_instance_valid(field) or not field.editable: continue
+		if entry.input != null and field.is_visible_in_tree(): field.grab_focus()
 		field.text = entry.text
 		field.caret_column = entry.caret
 		if entry.from != entry.to: field.select(entry.from, entry.to)

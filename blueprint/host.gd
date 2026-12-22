@@ -102,6 +102,21 @@ func update(delta: float, physics: bool = true) -> bool:
 	if _context != null and not blackboard.import_feedback(_context.parameters):
 		_fail(blackboard.last_error)
 		return false
+	if physics:
+		# Snapshot once, in the same role / action / track order used by events.
+		# A completion can start a cooldown, so age existing cooldowns first.
+		var receivers := _all_receivers()
+		for receiver in receivers:
+			receiver.step_cooldowns(delta)
+		_dispatching = true
+		for receiver in receivers:
+			if not receiver.active: continue
+			if not receiver.step_delay_timers(delta):
+				_fail(receiver.last_error)
+				break
+			if _stopped or not last_error.is_empty(): break
+		_dispatching = false
+		if _stopped or not last_error.is_empty(): return false
 	if physics and _context != null:
 		if _context.has_method("take_blueprint_input_events"):
 			var input_events: Array = _context.take_blueprint_input_events()
