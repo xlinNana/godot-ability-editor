@@ -15,6 +15,8 @@ const EntityMonitor = preload("res://addons/ability_editor/blueprint/debug/entit
 const LiveCodec = preload("res://addons/ability_editor/blueprint/debug/live_reload_codec.gd")
 const BlueprintInterval = preload("res://addons/ability_editor/blueprint/interval_behavior.gd")
 const BlueprintView = preload("res://addons/ability_editor/blueprint/editor/document_view.gd")
+const Log = preload("res://addons/ability_editor/core/px_log.gd")
+const Signature = preload("res://addons/ability_editor/editor/document_signature.gd")
 const Store = preload("res://addons/ability_editor/editor/document_store.gd")
 const PrefabBinding = preload("res://addons/ability_editor/editor/prefab_binding.gd")
 const Profile = preload("res://addons/ability_editor/resources/entity_profile.gd")
@@ -74,6 +76,10 @@ var _close_dialog: ConfirmationDialog
 var _pending_close: String = ""
 var _reload_dialog: ConfirmationDialog
 var _pending_reload: String = ""
+var _conflict_dialog: ConfirmationDialog
+var _pending_conflict: Dictionary = {}
+var _external_sync_queued := false
+var _checking_files := false
 var _save_dialog: EditorFileDialog
 var _pending_save: String = ""
 var _switch_scene_dialog: ConfirmationDialog
@@ -126,7 +132,7 @@ func _exit_tree() -> void:
 	_live_doc_owners.clear()
 	_live_known_actor_ids.clear()
 	# Park dialogs off floating windows and clean up DockManager (which detaches live contents).
-	for dlg in [_close_dialog, _reload_dialog, _save_dialog, _switch_scene_dialog]:
+	for dlg in [_close_dialog, _reload_dialog, _save_dialog, _switch_scene_dialog, _conflict_dialog]:
 		if is_instance_valid(dlg) and dlg.get_parent() != self:
 			dlg.reparent(self, false)
 
@@ -198,6 +204,11 @@ func _ready() -> void:
 	dock_manager.active_tab_changed.connect(_on_active_tab_changed)
 	dock_manager.main_window_hidden.connect(_window_hidden)
 	dock_manager.layout_changed.connect(_sync_titlebar_actions)
+	if Engine.is_editor_hint():
+		var fs := EditorInterface.get_resource_filesystem()
+		if fs != null:
+			fs.filesystem_changed.connect(_queue_external_sync)
+			fs.resources_reloaded.connect(_queue_external_sync.unbind(1))
 
 	document_window = _make_window()
 	_setup_main_window_actions()
@@ -217,7 +228,7 @@ func _ready() -> void:
 		_park_dialog(_close_dialog)
 		if save_record(key):
 			_close_record(key)
-		elif _pending_save != key and _pending_switch_save.is_empty():
+		elif _pending_save != key and _pending_switch_save.is_empty() and _pending_conflict.is_empty():
 			_pending_close = ""
 			_cancel_pending_window_close())
 	_close_dialog.canceled.connect(func() -> void:
@@ -228,8 +239,11 @@ func _ready() -> void:
 		if action == &"discard":
 			_close_dialog.hide()
 			_park_dialog(_close_dialog)
-			_discard_record(_pending_close)
-			_close_record(_pending_close))
+			if _discard_record(_pending_close):
+				_close_record(_pending_close)
+			else:
+				_pending_close = ""
+				_cancel_pending_window_close())
 	document_window.add_child(_close_dialog)
 
 	_reload_dialog = ConfirmationDialog.new()
@@ -248,6 +262,17 @@ func _ready() -> void:
 		_pending_reload = ""
 		_park_dialog(_reload_dialog))
 	document_window.add_child(_reload_dialog)
+
+	_conflict_dialog = ConfirmationDialog.new()
+	_conflict_dialog.theme = WorkspaceTheme.workspace()
+	_conflict_dialog.title = "外置资源已被修改"
+	_conflict_dialog.ok_button_text = "从磁盘重载（放弃冲突文件的本地修改）"
+	_conflict_dialog.cancel_button_text = "取消"
+	_conflict_dialog.add_button("强制覆盖磁盘", false, "overwrite").theme_type_variation = &"DangerButton"
+	_conflict_dialog.confirmed.connect(_resolve_conflict.bind("reload"))
+	_conflict_dialog.custom_action.connect(_resolve_conflict)
+	_conflict_dialog.canceled.connect(_resolve_conflict.bind("cancel"))
+	document_window.add_child(_conflict_dialog)
 
 	if Engine.is_editor_hint():
 		_save_dialog = EditorFileDialog.new()
@@ -380,6 +405,10 @@ func _on_panels_menu_selected(id: int) -> void:
 
 
 func _sync_titlebar_actions() -> void:
+	if is_instance_valid(dock_manager):
+		for win in dock_manager.get_windows():
+			if not win.focus_entered.is_connected(_queue_external_sync):
+				win.focus_entered.connect(_queue_external_sync)
 	var has_docs := not records.is_empty()
 	var active_doc := current_document_key()
 	if is_instance_valid(_save_button):
@@ -418,9 +447,17 @@ func _reparent_dialog_to_window(dialog: Window, target_window: Window = null) ->
 		dialog.reparent(host, false)
 
 
+func _document_for_tab(tab_id: String) -> String:
+	if records.has(tab_id): return tab_id
+	var tab := dock_manager.get_tab(tab_id)
+	return tab.metadata.get("owner_key", "") if tab != null else ""
+
+
 func current_document_key() -> String:
 	if not is_instance_valid(dock_manager):
 		return ""
+	var active := _document_for_tab(dock_manager.get_active_tab_id())
+	if records.has(active): return active
 	var key := dock_manager.get_active_document_tab_id()
 	if not key.is_empty() and records.has(key):
 		return key
@@ -511,8 +548,11 @@ func _clear_memory_history(resource: Resource) -> void:
 	if resource == null: return
 	var memory_key := "memory:%s" % resource.get_instance_id()
 	if histories.has(memory_key):
-		histories[memory_key].clear_history()
-		histories[memory_key].free()
+		var history: UndoRedo = histories[memory_key]
+		for record in records.values():
+			if record.has("undo_actions"): record.undo_actions.erase(history)
+		history.clear_history()
+		history.free()
 		histories.erase(memory_key)
 
 
@@ -533,7 +573,7 @@ func sync_clean_prefab_context(editor: Control, source: Resource = null, check_h
 	var live_source: Resource = binding.live_source_profile()
 	var disk_synced: bool = live_source == null
 	if source == null and live_source == null:
-		if binding.scene_path in EditorInterface.get_open_scenes():
+		if binding._is_scene_open():
 			return false
 		if not check_hash and binding._file_mtime > 0 and binding.file_mtime() == binding._file_mtime:
 			return false
@@ -558,12 +598,22 @@ func sync_clean_prefab_context(editor: Control, source: Resource = null, check_h
 			binding._file_mtime = binding.file_mtime()
 		return false
 	if source_sig == binding.baseline:
-		binding.accept_clean_source(source, disk_synced)
-		return true
+		# A live scene and its disk file can change independently.
+		if not disk_synced: return false
+		binding.accept_clean_source(source, true)
+		return binding._file_baseline == current_hash
+	# A pending Timeline input can be the only local change when the
+	# scene inspector replaces the FSM reference.
+	editor.commit_pending_edits()
+	if _has_unsaved_embedded_changes(editor): return false
 	var copy := Copy.clone(source)
 	binding.restore_external_paths(source, copy.draft, copy.external)
-	var adopted := store.adopt(copy.draft, "", copy.external)
+	var adopted := store.adopt(copy.draft, "", copy.external, live_source)
 	var next_profile: Resource = adopted.root
+	for dep in store.dirty_dependencies(editor.entity_profile):
+		if not Copy._references(next_profile, dep, {}):
+			editor.report_save_status("场景已更换或移除引用，保留未保存的草稿：" + store.path_for(dep), true)
+			return false
 	editor._external_paths.merge(adopted.external)
 	var existing_schema: Resource = editor.entity_profile.blackboard_schema
 	var next_schema: Resource = next_profile.blackboard_schema
@@ -580,10 +630,10 @@ func sync_clean_prefab_context(editor: Control, source: Resource = null, check_h
 	for property in next_profile.get_property_list():
 		if property.name != &"script" and (property.usage & PROPERTY_USAGE_STORAGE) != 0:
 			editor.entity_profile.set(property.name, next_profile.get(property.name))
-	if editor.entity_profile.fsm != null:
-		if previous_fsm != null and previous_fsm != editor.entity_profile.fsm and store.path_for(previous_fsm).is_empty():
+	if previous_fsm != editor.entity_profile.fsm:
+		if previous_fsm != null and store.path_for(previous_fsm).is_empty():
 			_clear_memory_history(previous_fsm)
-		editor.definition = editor.entity_profile.fsm
+		_rebind_selection(editor)
 	store.embedded_sources[editor.entity_profile] = store._saved_copy(editor.entity_profile)
 	store.embedded_baselines[editor.entity_profile] = store.file_signature(editor.entity_profile)
 	for record in records.values():
@@ -598,6 +648,49 @@ func sync_clean_prefab_context(editor: Control, source: Resource = null, check_h
 		editor._blend_page.refresh(true)
 	editor.call_deferred("refresh")
 	return true
+
+
+# Nested resources are replaced on reload. Keep selections by stable ID only.
+func _matching_item(items: Array, previous: Resource) -> Resource:
+	if previous == null or previous.id.is_empty(): return null
+	for item in items:
+		if item != null and item.get_script() == previous.get_script() and item.id == previous.id: return item
+	return null
+
+
+func _rebind_selection(owner: Control) -> void:
+	if owner.entity_profile != null:
+		owner.definition = owner.entity_profile.fsm if owner.entity_profile.fsm != null else Definition.new()
+		owner.document_path = store.path_for(owner.definition)
+	var definition: Resource = owner.definition
+	if definition == null: return
+	var inspected: Resource
+	if is_instance_valid(property_panel) and property_panel.owner_editor == owner and property_panel.inspection_context == owner.document_root():
+		inspected = property_panel.get_edited_resource()
+	var previous := [owner._selected_state, owner._selected_transition, owner._action_state, owner._clip, owner._selected_item, owner._selected_track]
+	owner._selected_state = _matching_item(definition.states, owner._selected_state)
+	owner._selected_transition = _matching_item(definition.transitions, owner._selected_transition)
+	var action := _matching_item(definition.states, owner._action_state)
+	if action == null and owner._action_state != null: owner._close_action_window()
+	owner._action_state = action
+	var blend := _matching_item(definition.states, owner._blend_state)
+	if blend == null and owner._blend_state != null: owner._close_blend_window()
+	owner._blend_state = blend
+	var clip: Resource = action.action if action != null else null
+	if owner._selected_item != null:
+		owner._selected_item = _matching_item(clip.intervals + clip.events, owner._selected_item) if clip != null else null
+	if owner._selected_track != null:
+		# Tracks have no persistent ID. Keep the row only if its kind still matches.
+		var row: int = owner._clip.tracks.find(owner._selected_track) if owner._clip != null else -1
+		var track: Resource = clip.tracks[row] if clip != null and row >= 0 and row < clip.tracks.size() else null
+		owner._selected_track = track if track != null and track.kind == owner._selected_track.kind else null
+	if inspected != null and previous.has(inspected):
+		var current := [owner._selected_state, owner._selected_transition, action, clip, owner._selected_item, owner._selected_track]
+		var next: Resource = current[previous.find(inspected)]
+		if next != null and next != inspected:
+			inspect_resource(owner, next, owner.document_root(), false)
+	if is_instance_valid(owner.preview): owner.preview.invalidate_animation_context()
+	if is_instance_valid(owner._blend_page): owner._blend_page.preview.invalidate_animation_context()
 
 
 func poll_live_prefab_contexts() -> Array[Control]:
@@ -622,11 +715,11 @@ func refresh_prefab_animation_context(editor: Control, source: Resource = null) 
 	var disk_synced := false
 	if source == null:
 		source = live_source
-		if source == null and binding._pending_disk_visual_refresh and not (binding.scene_path in EditorInterface.get_open_scenes()):
+		if source == null and binding._pending_disk_visual_refresh and not binding._is_scene_open():
 			source = binding.source_profile()
 			disk_synced = true
 	else:
-		disk_synced = (live_source == null and not (binding.scene_path in EditorInterface.get_open_scenes()))
+		disk_synced = live_source == null and not binding._is_scene_open()
 	if source == null: return false
 	binding.refresh_source_identity(source)
 	if not binding.can_refresh_visual(source, store.file_signature(editor.entity_profile.visual_profile)): return false
@@ -687,8 +780,155 @@ func flush_native_scene_saved(path: String) -> void:
 		if record.kind == "fsm" and record.owner.prefab_binding != null and record.owner.prefab_binding.scene_path == path:
 			sync_clean_prefab_context(record.owner)
 			refresh_prefab_animation_context(record.owner)
-			if _record_dirty(record): save_prefab_editor(record.owner)
+			record.owner.commit_pending_edits()
+			if _record_dirty(record) and not _waiting_for_dialog(key):
+				save_prefab_editor(record.owner, "", null, false)
 	_refresh_all()
+
+
+func _queue_external_sync() -> void:
+	if _external_sync_queued or not is_inside_tree(): return
+	_external_sync_queued = true
+	call_deferred("_check_open_files")
+
+
+func _check_open_files() -> void:
+	_external_sync_queued = false
+	if not is_inside_tree() or saving_prefab or _checking_files: return
+	_checking_files = true
+	for path in store.paths.values():
+		if store.resource_for(path) != null: sync_external(path)
+	_checking_files = false
+
+
+func external_state(path: String) -> Dictionary:
+	return store.external_state(path)
+
+
+func documents_for_file(path: String) -> Array[String]:
+	var result: Array[String] = []
+	var resource := store.resource_for(path)
+	if resource == null: return result
+	for key in records:
+		if _record_uses(records[key], resource): result.append(key)
+	return result
+
+
+func _verify_scene_references(path: String) -> bool:
+	var key := Store.file_key(path)
+	for owner in owners:
+		var binding: RefCounted = owner.prefab_binding
+		if binding == null: continue
+		var source: Resource = binding.live_source_profile()
+		if source == null: continue
+		for reference in binding._source_external_paths:
+			if Store.file_key(binding.source_file_for(reference)) == key and Copy._references(source, reference, {}):
+				if not store.verify_live_reference(path, reference): return false
+		if source.fsm != null and Store.file_key(binding.source_file_for(source.fsm)) == key:
+			if not store.verify_live_reference(path, source.fsm): return false
+	return true
+
+
+func sync_external(path: String, discard_local: bool = false) -> Dictionary:
+	var state := store.external_state(path)
+	if state.is_empty(): return {"ok": false, "reloaded": false, "conflict": false, "error": "未打开：" + path}
+	path = state.path
+	var changed: bool = state.disk_hash != state.baseline_hash
+	if not discard_local and not changed and not state.conflict:
+		return {"ok": true, "reloaded": false, "conflict": false, "error": ""}
+	var keys := documents_for_file(path)
+	# A focused field may be the only local edit. Flush before classifying it.
+	for key in keys:
+		records[key].owner.commit_pending_edits()
+	var resource := store.resource_for(path)
+	var result := store.sync_external(path, discard_local)
+	if result.reloaded:
+		if not _verify_scene_references(path):
+			result.ok = false
+			result.error = "场景引用与磁盘不一致：" + path
+		_invalidate_scope_cache()
+		for key in keys:
+			var record: Dictionary = records[key]
+			_clear_resource_history(resource, record.owner)
+			if record.root == resource: record.baseline = store.file_signature(resource)
+			if record.kind == "fsm":
+				record.owner._external_paths.merge(_external_files(record), true)
+				record.owner._external_paths.erase(record.root)
+				_rebind_selection(record.owner)
+			elif record.root == resource:
+				record.view.editor.selected_id = ""
+		_refresh_all()
+	if not result.ok or result.conflict:
+		var message: String = "外部文件已更改，保存前需解决冲突：" + path if result.conflict and not discard_local else result.error
+		for key in keys: _set_record_status(records[key], message, true)
+	return result
+
+
+func _external_files(record: Dictionary) -> Dictionary:
+	var files := {}
+	for resource in store.paths:
+		if _record_uses(record, resource): files[resource] = store.paths[resource]
+	return files
+
+
+func _check_before_save(key: String, manual: bool, force_hashes: Dictionary) -> bool:
+	if not records.has(key): return false
+	var record: Dictionary = records[key]
+	var conflicts: Array = []
+	for path in _external_files(record).values():
+		var result := sync_external(path)
+		if result.get("conflict", false):
+			if not force_hashes.has(path) or force_hashes[path] != store.external_state(path).disk_hash:
+				conflicts.append(path)
+		elif not result.ok:
+			_set_record_status(record, result.error, true)
+			return false
+	if conflicts.is_empty(): return true
+	_report_conflicts(key, conflicts, manual)
+	return false
+
+
+func _report_conflicts(key: String, paths: Array, manual: bool) -> void:
+	var message := "外部文件已更改，已阻止保存：" + ", ".join(paths)
+	_set_record_status(records[key], message, true)
+	Log.warn("EDITOR", "Workspace", "SAVE_CONFLICT", message, {"document": key, "manual": manual})
+	if not manual or not is_instance_valid(_conflict_dialog): return
+	if not _pending_conflict.is_empty():
+		_conflict_dialog.grab_focus()
+		return
+	var hashes := {}
+	for path in paths: hashes[path] = Copy.disk_hash(path)
+	_pending_conflict = {"key": key, "hashes": hashes}
+	_conflict_dialog.dialog_text = "磁盘文件与本地草稿发生冲突。重载将丢弃下列文件的本地修改，强制覆盖将丢弃磁盘修改。\n\n" + "\n".join(paths)
+	_reparent_dialog_to_window(_conflict_dialog, _host_window_for_editor(records[key].owner))
+	_conflict_dialog.popup_centered()
+
+
+func _resolve_conflict(action: StringName) -> void:
+	if _pending_conflict.is_empty(): return
+	var key: String = _pending_conflict.key
+	var hashes: Dictionary = _pending_conflict.hashes
+	_pending_conflict.clear()
+	_conflict_dialog.hide()
+	_park_dialog(_conflict_dialog)
+	if not records.has(key): return
+	if action == &"overwrite":
+		# Authorization applies only to the versions named by this one dialog.
+		if save_record(key, true, hashes):
+			if _pending_close == key: _close_record(key)
+			return
+		if not _pending_conflict.is_empty(): return
+	elif action == &"reload":
+		var loaded := true
+		for path in hashes:
+			if not sync_external(path, true).ok:
+				loaded = false
+				break
+		if loaded: _set_record_status(records[key], "已重载冲突文件：" + ", ".join(hashes.keys()), false)
+	else:
+		_set_record_status(records[key], "已取消保存，保留本地草稿和磁盘版本。", true)
+	_pending_close = ""
+	_cancel_pending_window_close()
 
 
 func unsaved_status(for_scene: String = "") -> String:
@@ -717,7 +957,7 @@ func _needs_prefab_scene_save(editor: Control, binding: RefCounted, target: Stri
 	var profile_sig := store.file_signature(editor.entity_profile)
 	if profile_sig != binding.baseline:
 		return true
-	var edited_root := EditorInterface.get_edited_scene_root()
+	var edited_root := PrefabBinding._edited_scene_root()
 	if edited_root != null and edited_root.scene_file_path == binding.scene_path \
 		and binding.file_hash() == binding._file_baseline \
 		and not binding._disk_profile_baseline.is_empty() \
@@ -731,9 +971,39 @@ func _is_automated_test() -> bool:
 	return args.has("--projectx-prefab-editor-test") or args.has("--projectx-timeline-window-test")
 
 
-func _sync_property_status(editor: Control, is_error: bool) -> void:
-	if is_instance_valid(property_panel) and property_panel.owner_editor == editor and is_instance_valid(editor._status):
-		property_panel.set_status(editor._status.text, is_error)
+func _partial_error(saved: Array, message: String) -> String:
+	return message if saved.is_empty() else "已保存 %s，其余保存失败：%s" % [", ".join(saved), message]
+
+
+func _save_error(editor: Control, message: String) -> bool:
+	Log.warn("EDITOR", "Workspace", "SAVE_FAILED", message, {"document": editor.document_file()})
+	editor.report_save_status(message, true)
+	return false
+
+
+func _write_files(key: String, files: Dictionary, manual: bool, force_hashes: Dictionary) -> Dictionary:
+	var targets := store.dirty_files(files)
+	var result := store.save_external(files, targets, force_hashes)
+	for path in result.saved:
+		_refresh_disk_file_cache(path)
+		var root := store.resource_for(path)
+		_transfer_memory_history(root, path)
+		for item in records.values():
+			if item.root != root: continue
+			item.baseline = store.file_signature(root)
+			if item.kind == "blueprint":
+				item.path = path
+				item.view.document_path = path
+		if not _verify_scene_references(path):
+			result.ok = false
+			result.error = "场景引用与磁盘不一致：" + path
+	if not result.ok:
+		_refresh_all()
+		if not result.conflicts.is_empty(): _report_conflicts(key, result.conflicts, manual)
+		var message := _partial_error(result.saved, result.error)
+		_set_record_status(records[key], message, true)
+		Log.warn("EDITOR", "Workspace", "SAVE_FILES_FAILED", message, {"saved": result.saved})
+	return result
 
 
 func _mark_prefab_records_saved(editor: Control, binding: RefCounted, status_text: String) -> void:
@@ -749,8 +1019,7 @@ func _mark_prefab_records_saved(editor: Control, binding: RefCounted, status_tex
 			record.baseline = store.file_signature(record.root)
 			record.saved_copy = Copy.clone(record.root).draft
 	_refresh_all()
-	editor._status.text = status_text
-	_sync_property_status(editor, false)
+	editor.report_save_status(status_text)
 
 
 func _offer_switch_and_save(editor: Control, target: String, binding: RefCounted, status_view: Control = null) -> void:
@@ -815,7 +1084,7 @@ func _process(delta: float) -> void:
 		var scene_path: String = _pending_switch_save.get("scene_path", "")
 		var status_view: Control = _pending_switch_save.get("status_view")
 		var message := "未能切换到预制体场景「%s」，请手动切回该场景后重试。" % scene_path.get_file()
-		if is_instance_valid(editor): editor._status.text = message
+		if is_instance_valid(editor): editor.report_save_status(message, true)
 		if is_instance_valid(status_view) and status_view.has_method("set_status"): status_view.set_status(message, true)
 		_cancel_switch_and_save()
 
@@ -854,75 +1123,81 @@ func _try_complete_switch_save() -> bool:
 	return true
 
 
-func save_prefab_editor(editor: Control, destination: String = "", status_view: Control = null) -> bool:
+func save_prefab_editor(editor: Control, destination: String = "", status_view: Control = null, manual: bool = true, force_hashes: Dictionary = {}) -> bool:
 	if saving_prefab or editor.prefab_binding == null: return false
-	if is_instance_valid(editor.timeline) and editor.timeline.has_method("_finish_rename"):
-		editor.timeline._finish_rename(true)
-	if is_instance_valid(property_panel) and property_panel.owner_editor == editor:
-		property_panel.commit_pending_edits()
+	editor.commit_pending_edits()
+	var key := owner_tab_key(editor)
+	var binding: RefCounted = editor.prefab_binding
+	binding.refresh_source_location()
+	var target: String = destination if not destination.is_empty() else binding.scene_path
+	Log.info("EDITOR", "Workspace", "SAVE_PREFAB", "保存预制体文档", {"path": target, "manual": manual})
+	if not _check_before_save(key, manual, force_hashes): return false
 	sync_clean_prefab_context(editor, null, true)
 	refresh_prefab_animation_context(editor)
 	var errors: PackedStringArray = editor.validate_document()
-	if not errors.is_empty():
-		_sync_property_status(editor, true)
-		return false
-	var binding: RefCounted = editor.prefab_binding
-	var target: String = destination if not destination.is_empty() else binding.scene_path
-	if target.is_empty():
-		editor._status.text = "请先保存预制体场景。"
-		_sync_property_status(editor, true)
-		return false
-	# Scene::subresources are owned by PackedScene; only real external files
-	# belong to the dependency saver.
-	var dependencies := _collect_prefab_dependencies(editor)
-	if not _needs_prefab_scene_save(editor, binding, target):
-		var dirty_dependencies := {}
-		for dependency in dependencies:
-			var dep_path: String = dependencies[dependency]
-			if store.is_dirty(dependency) or not FileAccess.file_exists(dep_path):
-				dirty_dependencies[dependency] = dep_path
-		if not dirty_dependencies.is_empty():
-			var ext_result := Copy.save_dependencies_preserving_cache(dependencies, dirty_dependencies)
-			if ext_result != OK:
-				editor._status.text = "关联资源保存失败：" + error_string(ext_result)
-				_sync_property_status(editor, true)
-				return false
-			var saved_names := PackedStringArray()
-			var fs := EditorInterface.get_resource_filesystem()
-			for dep_path in dirty_dependencies.values():
-				if fs != null: fs.update_file(dep_path)
-				saved_names.append(dep_path.get_file())
-			_mark_prefab_records_saved(editor, binding, "已保存：" + ", ".join(saved_names))
-		else:
-			_mark_prefab_records_saved(editor, binding, "已是最新状态：" + binding.scene_path.get_file())
-		return true
-	if not binding.can_save(target):
-		editor._status.text = binding.last_error
-		_sync_property_status(editor, true)
-		if binding.requires_scene_switch:
+	if not errors.is_empty(): return _save_error(editor, "FSM 校验失败，未保存：" + "\n".join(errors))
+	if target.is_empty(): return _save_error(editor, "请先保存预制体场景。")
+	var needs_scene := _needs_prefab_scene_save(editor, binding, target)
+	if needs_scene and not binding.can_save(target):
+		if manual and binding.requires_scene_switch:
 			_offer_switch_and_save(editor, target, binding, status_view)
-		return false
-	binding.refresh_source_identity(binding.live_source_profile())
-	var result := Copy.save_dependencies_preserving_cache(dependencies)
-	if result != OK:
-		editor._status.text = "关联资源保存失败：" + error_string(result)
-		_sync_property_status(editor, true)
-		return false
-	var fs := EditorInterface.get_resource_filesystem()
-	if fs != null:
-		for dep_path in dependencies.values():
-			fs.update_file(dep_path)
+		return _save_error(editor, binding.last_error)
+	var source: Resource = binding.live_source_profile()
+	if source == null and binding.file_hash() != binding._file_baseline: source = binding.source_profile()
+	binding.refresh_source_identity(source)
+	var detached: bool = source != null and editor.entity_profile.fsm != null and store.is_dirty(editor.entity_profile.fsm) \
+		and store.path_for(editor.entity_profile.fsm) != binding.source_file_for(source.fsm)
+	if detached and not manual:
+		return _save_error(editor, "场景已更换 FSM，暂停自动保存。请手动保存原文件或重载。")
+	var dependencies := _collect_prefab_dependencies(editor)
+	var result := _write_files(key, dependencies, manual, force_hashes)
+	if not result.ok: return false
+	if not needs_scene:
+		var message: String = "已是最新状态：" + binding.scene_path.get_file()
+		if not result.saved.is_empty(): message = "已保存：" + ", ".join(result.saved)
+		if detached: message += "（场景引用已改变，保存的是原 FSM）"
+		_mark_prefab_records_saved(editor, binding, message)
+		return true
 	saving_prefab = true
 	var saved: bool = binding.save(editor.entity_profile, target, dependencies)
 	saving_prefab = false
 	if not saved:
-		editor._status.text = binding.last_error
-		_sync_property_status(editor, true)
-		return false
+		_refresh_all()
+		return _save_error(editor, _partial_error(result.saved, binding.last_error))
 	for owner in owners:
 		if owner != editor and owner.prefab_binding != null and owner.prefab_binding.scene_path == binding.scene_path:
 			owner.prefab_binding.note_scene_saved()
 	_mark_prefab_records_saved(editor, binding, "已保存预制体：" + binding.scene_path)
+	return true
+
+
+func save_standalone_editor(editor: Control, path: String, manual: bool = true, force_hashes: Dictionary = {}) -> bool:
+	editor.commit_pending_edits()
+	var key := owner_tab_key(editor)
+	Log.info("EDITOR", "Workspace", "SAVE_DOCUMENT", "保存独立文档", {"path": path, "manual": manual})
+	if path.contains("::") or path.get_extension().to_lower() not in ["tres", "res"]:
+		return _save_error(editor, "内嵌配置必须通过所属预制体场景保存。")
+	if is_instance_valid(editor._blueprint_save) and editor._blueprint_save.visible:
+		return _save_error(editor, "请先选择内嵌动作蓝图的保存位置。")
+	if not _check_before_save(key, manual, force_hashes): return false
+	var errors: PackedStringArray = editor.validate_document()
+	if not errors.is_empty(): return _save_error(editor, "FSM 校验失败，未保存：" + "\n".join(errors))
+	if not editor._require_action_blueprint_files(path, manual): return _save_error(editor, editor._status.text)
+	var root: Resource = editor.document_root()
+	var files := _external_files(records[key])
+	for resource in editor._external_paths:
+		if resource != root and Copy._references(root, resource, {}): files[resource] = editor._external_paths[resource]
+	for resource in files:
+		if resource != root and editor._same_file(path, files[resource]):
+			return _save_error(editor, "FSM 文件路径与已引用资源冲突，请选择其他位置。")
+	files[root] = path
+	var result := _write_files(key, files, manual, force_hashes)
+	if not result.ok: return false
+	if editor.entity_profile != null: editor.profile_path = path
+	else: editor.document_path = path
+	editor._saved_signature = Signature.signature(root)
+	editor.document_saved.emit(path)
+	editor.report_save_status("已是最新状态：" + path if result.saved.is_empty() else "已保存：" + ", ".join(result.saved))
 	return true
 
 
@@ -1158,10 +1433,14 @@ func _intern_owner(editor: Control) -> void:
 		editor._standalone_graph = graph_adopted.root
 		editor._standalone_external = graph_adopted.external
 	if editor.entity_profile != null:
-		var adopted := store.adopt(editor.entity_profile, "" if editor.prefab_binding != null else editor.profile_path, editor._external_paths)
+		var adopted := store.adopt(editor.entity_profile, "" if editor.prefab_binding != null else editor.profile_path, editor._external_paths,
+			editor.prefab_binding.live_source_profile() if editor.prefab_binding != null else null)
 		editor.entity_profile = adopted.root
 		editor._external_paths = adopted.external
-		if editor.entity_profile.fsm != null: editor.definition = editor.entity_profile.fsm
+		if editor.entity_profile.fsm != null:
+			editor.definition = editor.entity_profile.fsm
+		elif not store.path_for(editor.definition).is_empty():
+			_rebind_selection(editor)
 		if editor.prefab_binding != null and not store.embedded_baselines.has(editor.entity_profile):
 			store.remember_embedded(editor.entity_profile, editor.prefab_binding.source_profile())
 	elif not editor._editing_standalone:
@@ -1215,6 +1494,7 @@ func inspect_resource(editor: Control, resource: Resource, context: Resource = n
 	var key := _property_record_key(editor, resource, context)
 	if key.is_empty(): return
 	context = records[key].root
+	if not reveal and current_document_key() != key: return
 	if current_document_key() != key:
 		_sidebar_switching = true
 		dock_manager.focus_tab(key, false)
@@ -1223,6 +1503,10 @@ func inspect_resource(editor: Control, resource: Resource, context: Resource = n
 	note_inspection(editor, resource, context)
 	_last_properties[key] = {"resource": resource, "context": context}
 	_ensure_property_panel()
+	# Never leave another document's drawer displaying a newly rebound panel.
+	if is_instance_valid(_property_drawer) and (property_panel.owner_editor != editor or property_panel.inspection_context != context):
+		if is_instance_valid(property_panel.owner_editor): property_panel.owner_editor.commit_pending_edits()
+		_park_property_panel(true)
 	property_panel.set_drawer_mode(true)
 	_inspection_depth += 1
 	property_panel.inspect_resource(editor, resource, context, false)
@@ -1509,6 +1793,9 @@ func _sync_sidebar_blackboard() -> void:
 func _host_window_for_editor(editor: Control) -> Window:
 	if is_instance_valid(dock_manager):
 		var active_key := current_document_key()
+		var active_id := dock_manager.get_active_tab_id()
+		if records.has(active_key) and records[active_key].owner == editor and _document_for_tab(active_id) == active_key:
+			return dock_manager.get_window_for_tab(active_id)
 		if not active_key.is_empty() and records.has(active_key) and records[active_key].owner == editor:
 			var w := dock_manager.get_window_for_tab(active_key)
 			if is_instance_valid(w): return w
@@ -1528,8 +1815,15 @@ func _on_active_document_changed(key: String) -> void:
 	_selected(key)
 
 
-func _on_active_tab_changed(_tab_id: String) -> void:
+func _on_active_tab_changed(tab_id: String) -> void:
 	_sync_titlebar_actions()
+	var key := _document_for_tab(tab_id)
+	if records.has(key):
+		inspection_owner = records[key].owner
+		_bind_blackboard(records[key])
+		if is_instance_valid(_property_drawer) and property_panel.inspection_context != records[key].root:
+			if is_instance_valid(property_panel.owner_editor): property_panel.owner_editor.commit_pending_edits()
+			_park_property_panel(true)
 
 
 func _on_document_tab_activated(key: String) -> void:
@@ -1540,6 +1834,7 @@ func _on_document_tab_activated(key: String) -> void:
 func _on_document_tab_deactivated(key: String) -> void:
 	if not records.has(key): return
 	var record: Dictionary = records[key]
+	if is_instance_valid(record.owner): record.owner.commit_pending_edits()
 	if record.kind == "fsm" and is_instance_valid(record.owner):
 		if is_instance_valid(record.owner.preview):
 			record.owner.preview.release_camera()
@@ -1557,6 +1852,7 @@ func _on_document_tab_deactivated(key: String) -> void:
 
 func _on_document_close_requested(key: String) -> bool:
 	if not records.has(key): return true
+	records[key].owner.commit_pending_edits()
 	if not _record_dirty(records[key]):
 		return true
 	request_close(key)
@@ -1574,7 +1870,11 @@ func _on_document_shortcut(event: InputEventKey, key: String) -> bool:
 		if event.shift_pressed:
 			save_all()
 		else:
-			save_record(key)
+			# A titlebar click can focus the main window while the active
+			# sub-editor still belongs to a floating window.
+			var active_id := dock_manager.get_active_tab_id()
+			var host := _document_for_tab(active_id)
+			save_record(host if not records.has(active_id) and records.has(host) else key)
 		return true
 	if code in [KEY_Z, KEY_Y]:
 		undo_record(key, code == KEY_Y or event.shift_pressed)
@@ -1592,8 +1892,9 @@ func _on_document_shortcut(event: InputEventKey, key: String) -> bool:
 	return false
 
 
-func _handle_workspace_shortcut(event: InputEventKey, _active_tab_id: String = "") -> bool:
-	var key := current_document_key()
+func _handle_workspace_shortcut(event: InputEventKey, active_tab_id: String = "") -> bool:
+	var key := _document_for_tab(active_tab_id)
+	if not records.has(key): key = current_document_key()
 	var code := event.keycode
 	if code == KEY_S:
 		if event.shift_pressed:
@@ -1631,11 +1932,13 @@ func owner_tab_key(editor: Control) -> String:
 func open_sub_editor_tab(editor: Control, kind: String, content: Control, tab_title: String, layout_role: String, default_size: Vector2i, p_min_size: Vector2i, callbacks: Dictionary = {}) -> String:
 	if not is_instance_valid(dock_manager) or not is_instance_valid(content):
 		return ""
-	var tab_id := "fsm_%s:%s" % [kind, owner_tab_key(editor)]
+	var owner_key := owner_tab_key(editor)
+	var tab_id := "fsm_%s:%s" % [kind, owner_key]
 	var icon_name := "Animation" if kind == "action" else "AnimationNodeBlendSpace2D" if kind == "blend" else "Script"
 	var config := {
 		"tab_id": tab_id,
 		"layout_role": layout_role,
+		"metadata": {"owner_key": owner_key},
 		"title": tab_title,
 		"dirty": editor_is_dirty(editor) if is_instance_valid(editor) else false,
 		"tooltip": String(callbacks.get("tooltip", tab_title)),
@@ -1850,30 +2153,10 @@ func _on_animation_blend_saved(config_path: String, saved_config: Resource) -> v
 	if _has_live_session() and saved_config != null:
 		var is_global := is_instance_valid(animation_blend_panel) and bool(animation_blend_panel.get("_is_global_mode"))
 		_push_blend_live_draft(config_path, is_global, saved_config, false)
-	if not config_path.is_empty():
-		var fkey := Store.file_key(config_path)
-		if store.resources.has(fkey):
-			var existing: Resource = store.resources[fkey]
-			if existing != null and saved_config != null and existing != saved_config:
-				for prop in saved_config.get_property_list():
-					if prop.name != &"script" and (prop.usage & PROPERTY_USAGE_STORAGE) != 0:
-						existing.set(prop.name, saved_config.get(prop.name))
-				existing.emit_changed()
-			store.baselines[fkey] = store.file_signature(store.resources[fkey])
+	if store.resource_for(config_path) != null:
+		sync_external(config_path)
 	for editor in owners:
-		if not is_instance_valid(editor): continue
-		if editor.entity_profile != null and editor.entity_profile.visual_profile != null:
-			var vp: Resource = editor.entity_profile.visual_profile
-			var cfg: Resource = vp.get("animation_blend_config") as Resource
-			if cfg != null and saved_config != null and cfg != saved_config:
-				var cfg_path := store.path_for(cfg)
-				if cfg_path.is_empty(): cfg_path = cfg.resource_path
-				if not cfg_path.is_empty() and Store.file_key(cfg_path) == Store.file_key(config_path):
-					for prop in saved_config.get_property_list():
-						if prop.name != &"script" and (prop.usage & PROPERTY_USAGE_STORAGE) != 0:
-							cfg.set(prop.name, saved_config.get(prop.name))
-					cfg.emit_changed()
-		if editor.definition != null:
+		if is_instance_valid(editor) and editor.definition != null:
 			editor.definition.emit_changed()
 
 
@@ -1934,8 +2217,7 @@ func _property_save_requested(editor: Control) -> void:
 	if not is_instance_valid(property_panel): return
 	var key := _property_record_key(editor, property_panel.get_edited_resource(), property_panel.inspection_context)
 	if not key.is_empty():
-		var saved := save_record(key)
-		property_panel.set_status(editor._status.text, not saved)
+		save_record(key)
 
 
 func _property_undo_requested(editor: Control, redo: bool) -> void:
@@ -1985,12 +2267,14 @@ func _refresh_property_panel() -> void:
 	if not owner_is_open or (resource != null and _property_record_key(editor, resource, property_panel.inspection_context).is_empty()):
 		_park_property_panel(true)
 		property_panel.clear_owner(editor)
+	elif resource != null:
+		property_panel._sync_header()
 
 
 func inspection_context_for(resource: Resource, editor: Control) -> Resource:
 	var context: Resource = _inspection_contexts.get(resource)
 	for record in records.values():
-		if record.root == context and _record_uses(record, resource): return context
+		if record.owner == editor and record.root == context and _record_uses(record, resource): return context
 	return editor._standalone_graph if editor._editing_standalone and not editor._standalone_owned else editor.document_root()
 
 
@@ -2106,7 +2390,9 @@ func _history_committed(resource: Resource, context: Resource, editor: Control) 
 		var actions: Dictionary = routes.get(history, {})
 		for old_index in actions.keys():
 			if old_index >= index: actions.erase(old_index)
-		if record.root == context or history_for(record.root, record.owner) == history:
+		# A timeline batch can target the same external FSM through several prefab tabs.
+		var shared_fsm: bool = context is Definition and record.kind == "fsm" and record.owner.definition == context
+		if record.root == context or shared_fsm or history_for(record.root, record.owner) == history:
 			for candidate: UndoRedo in routes:
 				for redo_index in routes[candidate].keys():
 					if redo_index > candidate.get_current_action(): routes[candidate].erase(redo_index)
@@ -2117,13 +2403,15 @@ func _history_committed(resource: Resource, context: Resource, editor: Control) 
 
 func editor_is_dirty(editor: Control) -> bool:
 	var root: Resource = editor._standalone_graph if editor._editing_standalone and not editor._standalone_owned else editor.document_root()
-	if not store.path_for(root).is_empty(): return store.is_dirty(root) or not store.dirty_dependencies(root).is_empty()
+	if not store.dirty_dependencies(root).is_empty(): return true
+	if not store.path_for(root).is_empty(): return store.is_dirty(root)
 	for record in records.values():
 		if record.root == root: return store.file_signature(root) != record.baseline or record.path.is_empty()
 	return false
 
 
 func _record_dirty(record: Dictionary) -> bool:
+	if record.kind == "fsm" and record.path.is_empty() and record.owner.prefab_binding == null: return true
 	var dirty: bool = store.is_dirty(record.root) if not record.path.is_empty() and not (record.kind == "fsm" and record.owner.prefab_binding != null) else store.file_signature(record.root) != record.baseline
 	if not store.dirty_dependencies(record.root).is_empty(): dirty = true
 	if record.kind == "blueprint" and is_instance_valid(record.view.blackboard_panel):
@@ -2208,19 +2496,19 @@ func _selected(key: String) -> void:
 	inspect_resource(record.owner, resource, record.root, false)
 
 
-func save_record(key: String) -> bool:
-	if not records.has(key): return false
+func save_record(key: String, manual: bool = true, force_hashes: Dictionary = {}) -> bool:
+	if not records.has(key) or saving_prefab: return false
 	var record: Dictionary = records[key]
+	record.owner.commit_pending_edits()
+	Log.info("EDITOR", "Workspace", "SAVE_RECORD", "保存工作区文档", {"key": key, "manual": manual})
 	if record.kind == "fsm" and record.owner.prefab_binding != null:
 		record.owner.prefab_binding.refresh_source_location()
 		record.path = record.owner.prefab_binding.scene_path
-	if record.kind == "fsm" and record.owner.prefab_binding != null and not record.path.is_empty():
-		return save_prefab_editor(record.owner)
-	if record.kind == "blueprint" and record.path.is_empty() and record.owner.prefab_binding != null:
-		return save_prefab_editor(record.owner)
+	if record.owner.prefab_binding != null and ((record.kind == "fsm" and not record.path.is_empty()) or (record.kind == "blueprint" and record.path.is_empty())):
+		return save_prefab_editor(record.owner, "", null, manual, force_hashes)
 	if record.path.is_empty():
-		if not is_instance_valid(_save_dialog):
-			return false
+		_set_record_status(record, "请选择文档保存位置。" if manual else "请先手动选择保存位置。", true)
+		if not manual or not is_instance_valid(_save_dialog): return false
 		_save_dialog.filters = PackedStringArray(["*.tscn ; Object Prefab"]) if record.owner.prefab_binding != null and record.kind == "fsm" else PackedStringArray(["*.tres ; ProjectX Resource"])
 		_pending_save = key
 		_save_dialog.current_file = "entity.tscn" if record.kind == "fsm" and record.owner.prefab_binding != null else "fsm.tres" if record.kind == "fsm" else "blueprint.tres"
@@ -2229,16 +2517,14 @@ func save_record(key: String) -> bool:
 		_save_dialog.popup_centered_ratio(0.6)
 		return false
 	if record.kind == "fsm":
-		record.owner.timeline._finish_rename(true)
-		if is_instance_valid(property_panel) and property_panel.owner_editor == record.owner:
-			property_panel.commit_pending_edits()
-		record.owner._save_to(record.path)
-		return not _record_dirty(record)
-	return _save_graph(record)
+		return save_standalone_editor(record.owner, record.path, manual, force_hashes)
+	return _save_graph(key, manual, force_hashes)
 
 
-func _save_graph(record: Dictionary) -> bool:
+func _save_graph(key: String, manual: bool, force_hashes: Dictionary) -> bool:
+	var record: Dictionary = records[key]
 	var view: Control = record.view
+	if not _check_before_save(key, manual, force_hashes): return false
 	if store.resources.has(Store.file_key(record.path)) and store.resources[Store.file_key(record.path)] != record.root:
 		view.set_status("此路径已由另一份打开过的文档使用，请选择其他文件名。", true)
 		return false
@@ -2254,7 +2540,7 @@ func _save_graph(record: Dictionary) -> bool:
 		# commits blackboard edits made alongside the graph, preserving each
 		# resource's file boundary and the prefab's conflict preflight.
 		if record.owner.prefab_binding != null and Copy._references(record.owner.entity_profile, record.root, {}):
-			var saved := save_prefab_editor(record.owner, "", view)
+			var saved := save_prefab_editor(record.owner, "", view, manual, force_hashes)
 			view.set_status("已保存蓝图及预制体共享黑板。" if saved else record.owner._status.text, not saved)
 			return saved
 		view.set_status("共享黑板保存在对象配置中，请先保存对象配置。", true)
@@ -2262,23 +2548,16 @@ func _save_graph(record: Dictionary) -> bool:
 	for resource in store.paths:
 		if resource != record.root and (resource == schema or Copy._references(record.root, resource, {})):
 			dependencies[resource] = store.paths[resource]
-	var result := Copy.save_dependencies(dependencies)
-	if result == OK: result = ResourceSaver.save(record.root, record.path)
-	if result != OK:
-		view.set_status("保存失败：" + error_string(result), true)
-		return false
-	var adopted := store.adopt(record.root, record.path, dependencies)
-	record.root = adopted.root
-	record.root.take_over_path(record.path)
+	dependencies[record.root] = record.path
+	var result := _write_files(key, dependencies, manual, force_hashes)
+	if not result.ok: return false
 	for editor in owners:
 		if editor._contains_resource(editor.document_root(), record.root, {}): editor._external_paths[record.root] = record.path
 		if editor._standalone_graph == record.root: editor._standalone_path = record.path
 	_transfer_memory_history(record.root, record.path)
 	store.mark_saved(record.root)
-	if schema != null: store.mark_saved(schema)
 	record.baseline = store.file_signature(record.root)
 	view.document_path = record.path
-	ResourceLoader.load(record.path, "", ResourceLoader.CACHE_MODE_REPLACE)
 	_refresh_all()
 	view.set_status("已保存：" + record.path)
 	return true
@@ -2294,28 +2573,103 @@ func _transfer_memory_history(resource: Resource, path: String) -> void:
 
 
 func _save_as_selected(path: String) -> void:
-	if not records.has(_pending_save): return
-	if not path.begins_with("res://") or path.contains("::"): return
-	if records[_pending_save].kind == "fsm" and records[_pending_save].owner.prefab_binding != null:
-		save_prefab_editor(records[_pending_save].owner, path)
-		return
-	if path.get_extension().to_lower() != "tres": return
-	for key in records:
-		if key != _pending_save and not records[key].path.is_empty() and Store.file_key(records[key].path) == Store.file_key(path):
-			return
-	var record: Dictionary = records[_pending_save]
-	if store.resources.has(Store.file_key(path)) and store.resources[Store.file_key(path)] != record.root: return
-	if record.kind == "fsm": record.owner._save_to(path)
+	var key := _pending_save
+	_pending_save = ""
+	if not records.has(key): return
+	var record: Dictionary = records[key]
+	var saved := false
+	if not path.begins_with("res://") or path.contains("::") or store.resource_for(path) != null:
+		_set_record_status(record, "路径无效或文件已在工作区打开：" + path, true)
+	elif record.kind == "fsm" and record.owner.prefab_binding != null:
+		saved = save_prefab_editor(record.owner, path)
+	elif path.get_extension().to_lower() == "tres":
+		# EditorFileDialog already confirmed replacement of this destination.
+		var confirmed := {path: Copy.disk_hash(path)}
+		if record.kind == "fsm":
+			saved = save_standalone_editor(record.owner, path, true, confirmed)
+		else:
+			record.path = path
+			saved = _save_graph(key, true, confirmed)
+			if not saved: record.path = ""
 	else:
-		record.path = path
-		if not _save_graph(record): record.path = ""
-	if _pending_close == _pending_save and not _record_dirty(record): _close_record(_pending_close)
+		_set_record_status(record, "请选择 .tres 文件。", true)
+	if _pending_close == key:
+		if saved and not _record_dirty(record):
+			_close_record(key)
+		elif _pending_conflict.is_empty() and _pending_switch_save.is_empty():
+			_pending_close = ""
+			_cancel_pending_window_close()
+
+
+func _commit_inputs() -> void:
+	for editor in owners:
+		if is_instance_valid(editor): editor.commit_pending_edits()
 
 
 func save_all() -> void:
 	if saving_prefab: return
+	_commit_inputs()
 	for key in records.keys():
 		if records.has(key) and _record_dirty(records[key]) and not save_record(key): return
+
+
+func _waiting_for_dialog(key: String) -> bool:
+	var owner: Control = records[key].owner
+	return key in [_pending_save, _pending_close, _pending_reload, _pending_conflict.get("key", "")] \
+		or _pending_switch_save.get("editor") == owner \
+		or (is_instance_valid(owner._blueprint_save) and owner._blueprint_save.visible)
+
+
+func _summary(key: String) -> Dictionary:
+	var record: Dictionary = records[key]
+	var dirty := _record_dirty(record)
+	var conflicts: Array[String] = []
+	for path in _external_files(record).values():
+		if store.external_state(path).conflict: conflicts.append(path)
+	var binding: RefCounted = record.owner.prefab_binding
+	if binding != null and dirty and binding.file_hash() != binding._file_baseline:
+		conflicts.append(binding.scene_path)
+	var waiting := _waiting_for_dialog(key)
+	var state := "pending_dialog" if waiting else "conflict" if not conflicts.is_empty() else "dirty" if dirty else "clean"
+	return {"key": key, "kind": record.kind, "path": record.path, "title": _clean_label(record),
+		"state": state, "dirty": dirty, "conflicts": conflicts, "pending_dialog": waiting}
+
+
+func document_summaries() -> Array[Dictionary]:
+	_commit_inputs()
+	var result: Array[Dictionary] = []
+	for key in records: result.append(_summary(key))
+	return result
+
+
+# Non-interactive entry point for native saves and Dev Reload. One blocked
+# document must not prevent other independent documents from being saved.
+func save_all_safe() -> Dictionary:
+	var result := {"ok": true, "saved": [], "failed": [], "conflicts": []}
+	if saving_prefab:
+		result.failed.append({"error": "预制体正在保存。"})
+		result.ok = false
+		return result
+	_commit_inputs()
+	_check_open_files()
+	for key in records.keys():
+		if not records.has(key): continue
+		var item := _summary(key)
+		if item.state == "clean": continue
+		if not item.conflicts.is_empty():
+			result.conflicts.append(item)
+			_set_record_status(records[key], "存在外部冲突，已跳过自动保存：" + ", ".join(item.conflicts), true)
+		elif item.pending_dialog:
+			result.failed.append(item)
+		elif save_record(key, false):
+			result.saved.append(_summary(key))
+		else:
+			item = _summary(key)
+			if item.kind == "fsm": item.error = records[key].owner._status.text
+			if item.conflicts.is_empty(): result.failed.append(item)
+			else: result.conflicts.append(item)
+	result.ok = result.failed.is_empty() and result.conflicts.is_empty()
+	return result
 
 
 func can_reload_record(key: String) -> bool:
@@ -2369,6 +2723,7 @@ func request_reload_record(key: String, force: bool = false) -> bool:
 	if not records.has(key):
 		return false
 	var record: Dictionary = records[key]
+	record.owner.commit_pending_edits()
 	if not can_reload_record(key):
 		_set_record_status(record, "当前文档尚未保存到磁盘，无法重新加载。", true)
 		return false
@@ -2385,104 +2740,60 @@ func request_reload_record(key: String, force: bool = false) -> bool:
 	return reload_record_from_disk(key)
 
 
+func _reload_failed(record: Dictionary, path: String) -> bool:
+	var message := "无法重载，未清除该文件的撤销历史：" + path
+	Log.warn("EDITOR", "Workspace", "RELOAD_FAILED", message)
+	_set_record_status(record, message, true)
+	return false
+
+
 func reload_record_from_disk(key: String) -> bool:
-	if not records.has(key) or not can_reload_record(key):
-		return false
+	if not records.has(key): return false
 	var record: Dictionary = records[key]
 	var owner: Control = record.owner
+	if not can_reload_record(key): return _reload_failed(record, record.path)
 	var reloaded_names := PackedStringArray()
-	_park_property_panel(true)
-	_last_properties.erase(key)
-
 	if record.kind == "blueprint":
-		var view: Control = record.view
-		if is_instance_valid(view):
-			if view.has_method("close_config_drawer"):
-				view.close_config_drawer()
-			if is_instance_valid(view.editor):
-				view.editor.selected_id = ""
-			var focus_owner := view.get_viewport().gui_get_focus_owner() if view.get_viewport() != null else null
-			if is_instance_valid(focus_owner) and view.is_ancestor_of(focus_owner):
-				focus_owner.release_focus()
-		if not record.path.is_empty() and FileAccess.file_exists(record.path):
-			_refresh_disk_file_cache(record.path)
-			if store.path_for(record.root).is_empty():
-				var disk_bp := ResourceLoader.load(record.path, "", ResourceLoader.CACHE_MODE_IGNORE)
-				if disk_bp == null:
-					_set_record_status(record, "无法从磁盘读取蓝图文件：" + record.path.get_file(), true)
-					return false
-				store.revert(record.root, [], disk_bp)
-			else:
-				store.revert(record.root)
-			_clear_resource_history(record.root, owner)
-			record.erase("undo_actions")
-			record.baseline = store.file_signature(record.root)
-			reloaded_names.append(record.path.get_file())
-		else:
-			var disk_graph: Resource = _load_embedded_blueprint_from_disk(record)
-			if disk_graph == null:
-				_set_record_status(record, "未能在磁盘文件中找到对应蓝图，重载失败。", true)
-				return false
-			store.revert(record.root, [], disk_graph)
-			_clear_resource_history(record.root, owner)
-			record.erase("undo_actions")
-			record.baseline = store.file_signature(record.root)
-			record.saved_copy = Copy.clone(record.root).draft
-			var source_file: String = owner.prefab_binding.scene_path if is_instance_valid(owner) and owner.prefab_binding != null else owner.profile_path if is_instance_valid(owner) else ""
-			reloaded_names.append(source_file.get_file() if not source_file.is_empty() else _clean_label(record))
+		var disk_graph: Resource
+		var path: String = record.path
+		if path.is_empty():
+			disk_graph = _load_embedded_blueprint_from_disk(record)
+			path = owner.prefab_binding.scene_path if owner.prefab_binding != null else owner.profile_path
+			if disk_graph == null: return _reload_failed(record, path)
+		elif store.path_for(record.root).is_empty():
+			disk_graph = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+			if disk_graph == null: return _reload_failed(record, path)
+		if not store.revert(record.root, [], disk_graph): return _reload_failed(record, path)
+		if not record.path.is_empty() and not _verify_scene_references(path): return _reload_failed(record, path)
+		_clear_resource_history(record.root, owner)
+		record.baseline = store.file_signature(record.root)
+		if record.path.is_empty(): record.saved_copy = store._saved_copy(record.root)
+		record.view.editor.selected_id = ""
+		reloaded_names.append(path.get_file())
 	else:
-		if not is_instance_valid(owner):
-			return false
-		var prev_action_state_id: StringName = owner._action_state.id if owner._action_state != null else &""
-		var prev_blend_state_id: StringName = owner._blend_state.id if owner._blend_state != null else &""
-		owner._selected_state = null
-		owner._selected_transition = null
-		if owner.has_method("close_config_drawer"):
-			owner.close_config_drawer(false)
-			owner.close_config_drawer(true)
-		var ext_deps: Array[Resource] = _collect_reloadable_external_dependencies(record)
-		for dep in ext_deps:
-			var dep_path := store.path_for(dep)
-			if dep_path.is_empty() or not FileAccess.file_exists(dep_path):
-				continue
-			_refresh_disk_file_cache(dep_path)
-			store.revert(dep)
-			_clear_resource_history(dep, owner)
-			if not reloaded_names.has(dep_path.get_file()):
-				reloaded_names.append(dep_path.get_file())
-		if owner.prefab_binding != null:
-			var binding: RefCounted = owner.prefab_binding
+		var binding: RefCounted = owner.prefab_binding
+		var disk_profile: Resource
+		if binding != null:
 			binding.refresh_source_location()
-			var scene_path: String = binding.scene_path
-			if not scene_path.is_empty() and FileAccess.file_exists(scene_path):
-				_refresh_disk_file_cache(scene_path)
-				var disk_scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
-				var disk_profile: Resource = PrefabBinding.packed_profile(disk_scene, binding.node_path) if disk_scene != null else null
-				if disk_profile is Profile:
-					_apply_disk_prefab_profile(owner, record, binding, disk_profile)
-					if not reloaded_names.has(scene_path.get_file()):
-						reloaded_names.append(scene_path.get_file())
-		elif not record.path.is_empty() and FileAccess.file_exists(record.path):
-			_refresh_disk_file_cache(record.path)
-			_revert_preserving_views(record.root, key)
+			disk_profile = binding._read_disk_profile(binding.scene_path, binding.file_hash())
+			if not disk_profile is Profile: return _reload_failed(record, binding.scene_path)
+		for dep in _collect_reloadable_external_dependencies(record):
+			var dep_path := store.path_for(dep)
+			if not sync_external(dep_path, true).ok: return _reload_failed(record, dep_path)
+			reloaded_names.append(dep_path.get_file())
+		if binding != null:
+			_apply_disk_prefab_profile(owner, record, binding, disk_profile)
+			reloaded_names.append(binding.scene_path.get_file())
+		else:
+			if not _revert_preserving_views(record.root, key): return _reload_failed(record, record.path)
 			_clear_resource_history(record.root, owner)
-			if owner.entity_profile != null and owner.entity_profile.fsm != null:
-				owner.definition = owner.entity_profile.fsm
+			_rebind_selection(owner)
 			record.baseline = store.file_signature(record.root)
-			record.saved_copy = Copy.clone(record.root).draft
-			if not reloaded_names.has(record.path.get_file()):
-				reloaded_names.append(record.path.get_file())
-		record.erase("undo_actions")
+			record.saved_copy = store._saved_copy(record.root)
+			reloaded_names.append(record.path.get_file())
 		_intern_owner(owner)
-		if owner.definition != null:
-			owner._action_state = owner.definition.find_state(prev_action_state_id) if not prev_action_state_id.is_empty() else null
-			owner._blend_state = owner.definition.find_state(prev_blend_state_id) if not prev_blend_state_id.is_empty() else null
-		if is_instance_valid(owner.preview):
-			owner.preview.invalidate_animation_context()
-		if is_instance_valid(owner._blend_page):
-			owner._blend_page.preview.invalidate_animation_context()
-			owner._blend_page.refresh(true)
-
+	if property_panel.owner_editor == owner: _park_property_panel(true)
+	_last_properties.erase(key)
 	_invalidate_scope_cache()
 	_refresh_all()
 	if records.has(key) and is_instance_valid(owner):
@@ -2502,8 +2813,6 @@ func _refresh_disk_file_cache(path: String) -> void:
 		var fs := EditorInterface.get_resource_filesystem()
 		if fs != null:
 			fs.update_file(path)
-	if path.get_extension().to_lower() in ["tres", "res"]:
-		ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
 
 
 func _clear_resource_history(resource: Resource, owner: Control) -> void:
@@ -2512,6 +2821,8 @@ func _clear_resource_history(resource: Resource, owner: Control) -> void:
 	var history := history_for(resource, owner)
 	if history != null:
 		history.clear_history()
+		for record in records.values():
+			if record.has("undo_actions"): record.undo_actions.erase(history)
 
 
 func _set_record_status(record: Dictionary, message: String, is_error: bool) -> void:
@@ -2519,9 +2830,7 @@ func _set_record_status(record: Dictionary, message: String, is_error: bool) -> 
 		if is_instance_valid(record.view) and record.view.has_method("set_status"):
 			record.view.set_status(message, is_error)
 	elif is_instance_valid(record.owner):
-		if is_instance_valid(record.owner._status):
-			record.owner._status.text = message
-		_sync_property_status(record.owner, is_error)
+		record.owner.report_save_status(message, is_error)
 
 
 func _is_dirty_in_other_blueprint_tab(resource: Resource, excluded_key: String) -> bool:
@@ -2605,10 +2914,9 @@ func _apply_disk_prefab_profile(owner: Control, record: Dictionary, binding: Ref
 	for property in next_profile.get_property_list():
 		if property.name != &"script" and (property.usage & PROPERTY_USAGE_STORAGE) != 0:
 			owner.entity_profile.set(property.name, next_profile.get(property.name))
-	if owner.entity_profile.fsm != null:
-		if previous_fsm != null and previous_fsm != owner.entity_profile.fsm and store.path_for(previous_fsm).is_empty():
-			_clear_memory_history(previous_fsm)
-		owner.definition = owner.entity_profile.fsm
+	if previous_fsm != null and previous_fsm != owner.entity_profile.fsm and store.path_for(previous_fsm).is_empty():
+		_clear_memory_history(previous_fsm)
+	_rebind_selection(owner)
 	_clear_memory_history(owner.entity_profile)
 	store.embedded_sources[owner.entity_profile] = store._saved_copy(owner.entity_profile)
 	store.embedded_baselines[owner.entity_profile] = store.file_signature(owner.entity_profile)
@@ -2641,6 +2949,7 @@ func _load_embedded_blueprint_from_disk(record: Dictionary) -> Resource:
 
 func request_close(key: String) -> void:
 	if not records.has(key): return
+	records[key].owner.commit_pending_edits()
 	if not _record_dirty(records[key]):
 		_close_record(key)
 		return
@@ -2655,8 +2964,8 @@ func request_close(key: String) -> void:
 	_close_dialog.popup_centered()
 
 
-func _discard_record(key: String) -> void:
-	if not records.has(key): return
+func _discard_record(key: String) -> bool:
+	if not records.has(key): return false
 	var record: Dictionary = records[key]
 	var targets: Array[Resource] = [record.root]
 	targets.append_array(store.dirty_dependencies(record.root))
@@ -2673,9 +2982,10 @@ func _discard_record(key: String) -> void:
 			if resource is Profile and other.kind == "blueprint" and other.owner.entity_profile == resource: continue
 			if _record_uses(other, resource): shared_elsewhere = true
 		if not shared_elsewhere:
-			_revert_preserving_views(resource, key, record.get("saved_copy") if resource == record.root else null)
-			var history := history_for(resource, record.owner)
-			history.clear_history()
+			var fallback: Resource = record.get("saved_copy") if resource == record.root and not store.embedded_sources.has(resource) else null
+			if not _revert_preserving_views(resource, key, fallback):
+				return _reload_failed(record, store.path_for(resource))
+			_clear_resource_history(resource, record.owner)
 	if record.kind == "blueprint" and record.owner.entity_profile != null:
 		var parent_open := false
 		for other_key in records:
@@ -2685,11 +2995,13 @@ func _discard_record(key: String) -> void:
 			if store.path_for(record.root).is_empty(): restored.append(record.root)
 			var schema: Resource = record.view.blackboard_panel.schema
 			if schema != null and store.path_for(schema).is_empty(): restored.append(schema)
-			_revert_preserving_views(record.owner.document_root(), key, null, restored)
+			if not _revert_preserving_views(record.owner.document_root(), key, null, restored):
+				return _reload_failed(record, record.owner.document_file())
 	_refresh_all()
+	return true
 
 
-func _revert_preserving_views(resource: Resource, excluded_key: String, fallback: Resource = null, extra_retained: Array[Resource] = []) -> void:
+func _revert_preserving_views(resource: Resource, excluded_key: String, fallback: Resource = null, extra_retained: Array[Resource] = []) -> bool:
 	var retained: Array[Resource] = extra_retained.duplicate()
 	var retained_schema: Resource
 	for other_key in records:
@@ -2701,8 +3013,11 @@ func _revert_preserving_views(resource: Resource, excluded_key: String, fallback
 		if schema != null and store.path_for(schema).is_empty() and Copy._references(resource, schema, {}):
 			if not retained.has(schema): retained.append(schema)
 			if resource is Profile and resource.blackboard_schema == schema: retained_schema = schema
-	store.revert(resource, retained, fallback)
+	if not store.revert(resource, retained, fallback): return false
+	var path := store.path_for(resource)
+	if not path.is_empty() and not _verify_scene_references(path): return false
 	if retained_schema != null: resource.blackboard_schema = retained_schema
+	return true
 
 
 func _close_record(key: String) -> void:
@@ -2770,11 +3085,10 @@ func _prune_closed_owners_and_store() -> void:
 		if not in_use:
 			var res_path: String = store.paths[resource]
 			var fkey := Store.file_key(res_path)
-			if store.resources.get(fkey) == resource:
-				store.resources.erase(fkey)
-				store.baselines.erase(fkey)
-			store.paths.erase(resource)
+			store.forget_external(resource)
 			if histories.has(fkey):
+				for record in records.values():
+					if record.has("undo_actions"): record.undo_actions.erase(histories[fkey])
 				histories[fkey].clear_history()
 				histories[fkey].free()
 				histories.erase(fkey)

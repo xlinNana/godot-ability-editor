@@ -109,6 +109,8 @@ var _footer_dot: ColorRect
 var _footer_status: Label
 var _footer_fps: Label
 var _footer_timer: float = 0.0
+var _showing_save_status: bool = false
+var _document_dirty: bool = false
 var _last_frame_text: String = ""
 
 # Streamlined right interval inspector controls
@@ -117,6 +119,7 @@ var _range_duration_label: Label
 var _range_start_spin: SpinBox
 var _range_end_spin: SpinBox
 var _syncing_range: bool = false
+var _range_error: String = ""
 var _anim_binding_section: MarginContainer
 var _anim_meta_label: Label
 var _using_anim_empty_override: bool = false
@@ -413,6 +416,7 @@ func _ensure_footer() -> void:
 	_footer_status.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
 	_footer_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_footer_status.clip_text = true
+	_footer_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(_footer_status)
 
 	_footer_fps = Label.new()
@@ -520,6 +524,8 @@ func _ensure_animation_binding_widget() -> void:
 		_anim_binding_section.add_theme_constant_override("margin_top", 10)
 		_anim_binding_section.add_theme_constant_override("margin_bottom", 4)
 		_anim_binding_section.visible = false
+		# Keep the input controls owned even before the first drawer selection.
+		add_child(_anim_binding_section)
 
 		var section := VBoxContainer.new()
 		section.add_theme_constant_override("separation", 6)
@@ -612,6 +618,7 @@ func _ensure_interval_range_widget() -> void:
 	_interval_range_wrap.add_theme_constant_override("margin_top", 10)
 	_interval_range_wrap.add_theme_constant_override("margin_bottom", 2)
 	_interval_range_wrap.visible = false
+	add_child(_interval_range_wrap)
 
 	var section := VBoxContainer.new()
 	section.add_theme_constant_override("separation", 6)
@@ -690,6 +697,17 @@ func _active_inspected_interval() -> Resource:
 	return null
 
 
+func commit_pending_edits() -> void:
+	# Toolbar buttons use FOCUS_NONE. Apply the active spin synchronously
+	# before a refresh can replace its text with the previous resource value.
+	for spin: SpinBox in [_range_start_spin, _range_end_spin, _speed_spin]:
+		if is_instance_valid(spin) and spin.is_inside_tree() and spin.get_line_edit().has_focus():
+			spin.apply()
+			spin.get_line_edit().release_focus()
+	if is_instance_valid(timeline):
+		timeline._finish_rename(true)
+
+
 func _on_range_start_changed(value: float) -> void:
 	if _syncing_range or not is_instance_valid(timeline) or timeline.clip == null:
 		return
@@ -700,7 +718,7 @@ func _on_range_start_changed(value: float) -> void:
 	if target == int(iv.start_frame):
 		return
 	if timeline.clip.interval_conflict(iv.track, target, iv.end_frame, iv) != null:
-		_sync_interval_range_values(iv)
+		_reject_range_edit(iv)
 		return
 	timeline.edit_requested.emit(iv, {"start_frame": target})
 
@@ -715,9 +733,22 @@ func _on_range_end_changed(value: float) -> void:
 	if target == int(iv.end_frame):
 		return
 	if timeline.clip.interval_conflict(iv.track, iv.start_frame, target, iv) != null:
-		_sync_interval_range_values(iv)
+		_reject_range_edit(iv)
 		return
 	timeline.edit_requested.emit(iv, {"end_frame": target})
+
+
+func _reject_range_edit(iv: Resource) -> void:
+	_range_start_spin.set_value_no_signal(float(iv.start_frame))
+	_range_end_spin.set_value_no_signal(float(iv.end_frame))
+	_range_error = "区间与同轨区间重叠，已恢复原帧值，请确认后再保存。"
+	report_save_status(_range_error, true)
+
+
+func consume_range_error() -> String:
+	var message := _range_error
+	_range_error = ""
+	return message
 
 
 func _sync_interval_range_values(iv: Resource) -> void:
@@ -742,6 +773,12 @@ func _sync_interval_range_values(iv: Resource) -> void:
 	_syncing_range = false
 	if is_instance_valid(_range_duration_label):
 		_range_duration_label.text = "共 %d 帧 · %.2fs" % [span, float(span) / fps]
+
+
+func set_document_dirty(value: bool) -> void:
+	if _document_dirty == value: return
+	_document_dirty = value
+	_queue_sync_right_inspector()
 
 
 func _queue_sync_right_inspector() -> void:
@@ -829,23 +866,24 @@ func _sync_right_inspector() -> void:
 		else:
 			_interval_range_wrap.visible = false
 
-	# Clean header: clear bold title + muted track subtitle
+	# This compact header replaces the shared PropertyPanel title.
+	var prefix := "* " if _document_dirty else ""
 	if anim_selected:
-		config_drawer.set_header("动画", "主动画轨道", WorkspaceTheme.ACCENT)
+		config_drawer.set_header(prefix + "动画", "主动画轨道", WorkspaceTheme.ACCENT)
 	elif is_instance_valid(timeline) and timeline.clip != null and edited != null:
 		if edited is ActionInterval:
 			var title_str: String = timeline._interval_name(edited)
 			var track_row := int(edited.track)
 			var subtitle_str := "%s · %s" % [timeline._track_name(track_row), timeline._track_short_type_name(track_row)]
-			config_drawer.set_header(title_str, subtitle_str, timeline._track_accent(track_row))
+			config_drawer.set_header(prefix + title_str, subtitle_str, timeline._track_accent(track_row))
 		elif edited is FrameEvent:
 			var ev_title: String = timeline._event_label(edited)
 			var ev_row := int(edited.track)
-			config_drawer.set_header(ev_title, "%s · 帧事件" % timeline._track_name(ev_row), WorkspaceTheme.AMBER)
+			config_drawer.set_header(prefix + ev_title, "%s · 帧事件" % timeline._track_name(ev_row), WorkspaceTheme.AMBER)
 		elif edited is Track:
 			var row_idx: int = timeline.clip.tracks.find(edited)
 			if row_idx >= 0:
-				config_drawer.set_header(timeline._track_name(row_idx), timeline._track_type_name(row_idx), timeline._track_accent(row_idx))
+				config_drawer.set_header(prefix + timeline._track_name(row_idx), timeline._track_type_name(row_idx), timeline._track_accent(row_idx))
 
 	# Hide duplicated stacked start_frame/end_frame, noisy "区间属性" heading, or duplicate ActionAnimationPicker
 	if is_instance_valid(content):
@@ -923,8 +961,27 @@ func _update_context_labels() -> void:
 		_footer_fps.text = fps_str
 
 
+func report_save_status(message: String, is_error: bool) -> void:
+	if not is_instance_valid(_footer_status): return
+	# The periodic clip validation cannot judge the rest of the FSM.
+	# Keep the actual save result visible until the next edit.
+	_showing_save_status = true
+	_footer_dot.color = WorkspaceTheme.DANGER if is_error else WorkspaceTheme.SUCCESS
+	_footer_status.add_theme_color_override("font_color", _footer_dot.color)
+	_footer_status.text = message.get_slice("\n", 0)
+	_footer_status.tooltip_text = message
+
+
+func clear_save_status() -> void:
+	_range_error = ""
+	if not _showing_save_status: return
+	_showing_save_status = false
+	_footer_status.remove_theme_color_override("font_color")
+	_update_footer_status(true)
+
+
 func _update_footer_status(force: bool = false) -> void:
-	if not is_instance_valid(_footer_status):
+	if _showing_save_status or not is_instance_valid(_footer_status):
 		return
 	var clip: Resource = timeline.clip if is_instance_valid(timeline) else null
 	if clip == null:
@@ -1661,8 +1718,6 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	var key_event := event as InputEventKey
 	if (key_event.ctrl_pressed or key_event.meta_pressed) and not key_event.alt_pressed and not key_event.echo and key_event.keycode == KEY_S:
-		if is_instance_valid(timeline) and timeline.has_method("_finish_rename"):
-			timeline._finish_rename(true)
 		save_requested.emit()
 		var vp := get_viewport()
 		if vp != null:

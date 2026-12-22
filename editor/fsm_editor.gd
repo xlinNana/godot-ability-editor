@@ -36,6 +36,8 @@ const BlueprintEditor = preload("res://addons/ability_editor/blueprint/editor/gr
 const PrefabBinding = preload("res://addons/ability_editor/editor/prefab_binding.gd")
 const Profile = preload("res://addons/ability_editor/resources/entity_profile.gd")
 const DocumentCopy = preload("res://addons/ability_editor/editor/document_copy.gd")
+const DocumentStore = preload("res://addons/ability_editor/editor/document_store.gd")
+var _local_store: DocumentStore
 var entity_profile: Resource
 var profile_path: String = ""
 var prefab_binding: RefCounted
@@ -392,13 +394,18 @@ func request_reload_from_disk() -> void:
 		if is_instance_valid(_status):
 			_status.text = "当前文档尚未保存到磁盘，无法重新加载。"
 		return
-	var loaded := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+	var before := DocumentCopy.disk_hash(path)
+	var loaded := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if not (loaded is Profile or loaded is Definition) or before.is_empty() \
+			or DocumentCopy.synchronize_cache(path, loaded, DocumentCopy.file_signature(loaded), ResourceLoader.get_cached_ref(path)) == null \
+			or DocumentCopy.disk_hash(path) != before:
+		report_save_status("重新加载失败，保留当前草稿：" + path, true)
+		return
 	if loaded is Profile:
 		_set_entity_document(loaded, path)
-	elif loaded is Definition:
+	else:
 		_set_document(loaded, path)
-	if is_instance_valid(_status):
-		_status.text = "已从磁盘重新加载：" + path.get_file()
+	report_save_status("已从磁盘重新加载：" + path.get_file())
 
 
 func shared_schema() -> Resource:
@@ -547,13 +554,24 @@ func _choose_entity_profile(graph_context: Resource = null) -> void:
 	_profile_dialog.popup_centered_ratio(0.6)
 
 
+func _copy_for_editor(source: Resource, path: String) -> Dictionary:
+	var copy := DocumentCopy.clone(source)
+	# The workspace interns its owners after configuration. A standalone editor
+	# needs the same disk baseline before the first local edit.
+	if not is_instance_valid(document_host):
+		if _local_store == null: _local_store = DocumentStore.new()
+		var adopted := _local_store.adopt(copy.draft, "" if path.contains("::") else path, copy.external)
+		return {"draft": adopted.root, "external": adopted.external}
+	return copy
+
+
 func set_entity_profile(profile: Resource) -> void:
 	if profile == null:
 		entity_profile = null
 		profile_path = ""
 		_external_paths.clear()
 	elif _editing_standalone:
-		var copy := DocumentCopy.clone(profile)
+		var copy := _copy_for_editor(profile, profile.resource_path)
 		entity_profile = copy.draft
 		profile_path = profile.resource_path
 		_external_paths = copy.external
@@ -567,11 +585,10 @@ func set_entity_profile(profile: Resource) -> void:
 func _set_entity_document(profile: Resource, path: String = "") -> void:
 	prefab_binding = null
 	_set_document(profile.fsm if profile.fsm != null else Definition.new(), "", false)
-	var copy := DocumentCopy.clone(profile)
-	entity_profile = copy.draft
 	profile_path = path if not path.is_empty() else profile.resource_path
+	var copy := _copy_for_editor(profile, profile_path)
+	entity_profile = copy.draft
 	definition = entity_profile.fsm if entity_profile.fsm != null else Definition.new()
-	if entity_profile.fsm == null: entity_profile.fsm = definition
 	_external_paths = copy.external
 	document_path = _external_paths.get(definition, "")
 	_saved_signature = Signature.signature(entity_profile)
@@ -606,7 +623,8 @@ func _set_standalone_graph(resource: Resource, path: String) -> void:
 			_standalone_owned = true
 			break
 	if not _standalone_owned:
-		var copy := DocumentCopy.clone(resource)
+		_local_store = null
+		var copy := _copy_for_editor(resource, path)
 		_standalone_graph = copy.draft
 		_standalone_external = copy.external
 		entity_profile = null
@@ -624,7 +642,7 @@ func _set_standalone_graph(resource: Resource, path: String) -> void:
 				if loaded_profile != null:
 					binding = candidate_binding
 					bound_profile = loaded_profile
-			var profile_copy := DocumentCopy.clone(bound_profile)
+			var profile_copy := _copy_for_editor(bound_profile, "" if binding != null else bound_profile.resource_path)
 			entity_profile = profile_copy.draft
 			prefab_binding = binding
 			profile_path = "" if prefab_binding != null else bound_profile.resource_path
@@ -647,27 +665,32 @@ func refresh_standalone() -> void:
 
 
 func save_standalone() -> bool:
-	if _standalone_graph == null or _standalone_path.is_empty() or _standalone_path.contains("::"):
-		_status.text = "请先在文件系统保存为独立蓝图资源"
+	commit_pending_edits()
+	if is_instance_valid(document_host):
+		for key in document_host.records:
+			if document_host.records[key].owner == self and document_host.records[key].root == _standalone_graph:
+				return document_host.save_record(key)
+		report_save_status("未找到所属蓝图文档，未保存。", true)
 		return false
-	if not blueprint_page.validate_graph().is_empty(): return false
+	if _standalone_graph == null or _standalone_path.is_empty() or _standalone_path.contains("::"):
+		report_save_status("请先在文件系统保存为独立蓝图资源。", true)
+		return false
 	var dependencies: Dictionary = _standalone_external.duplicate()
 	if entity_profile != null and shared_schema() != null:
 		var schema_path: String = _external_paths.get(shared_schema(), "")
 		if schema_path.is_empty():
-			_status.text = "共享黑板保存在对象配置中，请先保存对象配置。"
+			report_save_status("共享黑板保存在对象配置中，请先保存对象配置。", true)
 			return false
 		dependencies[shared_schema()] = schema_path
-	var result := DocumentCopy.save_dependencies(dependencies)
-	if result == OK: result = ResourceSaver.save(_standalone_graph, _standalone_path)
-	if result != OK:
-		_status.text = "蓝图保存失败：" + error_string(result)
+	dependencies[_standalone_graph] = _standalone_path
+	if not _sync_local_files(dependencies): return false
+	if not blueprint_page.validate_graph().is_empty():
+		report_save_status("蓝图校验未通过，未保存。", true)
 		return false
-	# Refresh native file/Inspector references as well as the isolated draft.
-	ResourceLoader.load(_standalone_path, "", ResourceLoader.CACHE_MODE_REPLACE)
+	if not _write_local_files(dependencies): return false
 	_standalone_saved = Signature.signature(_standalone_graph)
 	_standalone_dirty = false
-	_status.text = "已保存蓝图：" + _standalone_path
+	report_save_status("已保存蓝图：" + _standalone_path)
 	document_saved.emit(_standalone_path)
 	return true
 
@@ -980,7 +1003,7 @@ func _graph_draft(resource: Resource) -> Resource:
 	if resource == null or resource.resource_path.is_empty() or _owns_resource(resource): return resource
 	for draft in _external_paths:
 		if draft is BlueprintGraph and _external_paths[draft] == resource.resource_path and _contains_resource(document_root(), draft, {}): return draft
-	var copy := DocumentCopy.clone(resource)
+	var copy := _copy_for_editor(resource, resource.resource_path)
 	_external_paths.merge(copy.external)
 	_external_paths[copy.draft] = resource.resource_path
 	return copy.draft
@@ -1075,7 +1098,7 @@ func _park_action_popups() -> void:
 
 func _action_blueprint_file_selected(path: String) -> void:
 	if not path.begins_with("res://") or path.get_extension().to_lower() != "tres":
-		_status.text = "请在项目内选择蓝图 .tres 文件。"
+		report_save_status("请在项目内选择蓝图 .tres 文件。", true)
 		return
 	path = path.simplify_path()
 	var fsm_path: String = _blueprint_extraction.get("fsm_path", document_path)
@@ -1083,7 +1106,7 @@ func _action_blueprint_file_selected(path: String) -> void:
 	var known_paths := _external_paths.values() + staged.values()
 	var reserved := known_paths.any(func(existing: String) -> bool: return _same_file(path, existing))
 	if FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path) or reserved or _same_file(path, fsm_path):
-		_status.text = "请选择新的蓝图文件名。绑定已有文件请使用「引用已有蓝图」。"
+		report_save_status("请选择新的蓝图文件名。绑定已有文件请使用「引用已有蓝图」。", true)
 		return
 	if not _blueprint_extraction.is_empty():
 		var embedded: BlueprintGraph = _blueprint_extraction.graph
@@ -1114,13 +1137,13 @@ func _create_blueprint_file(path: String) -> BlueprintGraph:
 	graph_resource.nodes.assign([
 		{"id": "enter", "type": "entry", "config": {"event": "enter"}, "position": Vector2(60, 80)},
 		{"id": "exit", "type": "entry", "config": {"event": "exit"}, "position": Vector2(60, 280)}])
-	var result := ResourceSaver.save(graph_resource, path)
+	var files := {graph_resource: path}
+	var result := DocumentCopy.save_dependencies_preserving_cache(files, files, {path: ""})
 	if result != OK:
-		_status.text = "蓝图保存失败：" + error_string(result)
+		report_save_status("蓝图保存失败：" + error_string(result), true)
 		return null
-	graph_resource.take_over_path(path)
 	EditorInterface.get_resource_filesystem().update_file(path)
-	return graph_resource
+	return ResourceLoader.load(path) as BlueprintGraph
 
 
 func _add_blueprint_interval(resource: BlueprintGraph, row: int = -1, frame: int = -1) -> void:
@@ -1203,14 +1226,14 @@ func _set_document(resource: Definition, path: String, resolve_context: bool = t
 	_standalone_graph = null
 	_standalone_dirty = false
 	_show_graph_page()
-	var copy := DocumentCopy.clone(resource)
+	_local_store = null
+	var copy := _copy_for_editor(resource, path)
 	definition = copy.draft
 	_external_paths = copy.external
 	entity_profile = null
 	profile_path = ""
-	for state in definition.states:
-		if state != null and state.action != null:
-			state.action.tracks = state.action.materialized_tracks()
+	# Legacy clips infer missing rows. Materialize those only on an edit,
+	# otherwise opening a clean external file would create a local change.
 	document_path = path
 	_selected_state = null
 	_action_state = null
@@ -1524,10 +1547,8 @@ func _on_action_tab_closed() -> void:
 func _handle_action_shortcut(event: InputEventKey) -> bool:
 	if event.keycode == KEY_S:
 		if event.shift_pressed and is_instance_valid(document_host) and document_host.has_method("save_all"):
-			timeline._finish_rename(true)
 			document_host.save_all()
 			return true
-		timeline._finish_rename(true)
 		save_document()
 		return true
 	if event.shift_pressed and event.keycode == KEY_K:
@@ -1617,6 +1638,7 @@ func _close_action_window() -> void:
 
 
 func _update_action_window_title() -> void:
+	if is_instance_valid(_action_page): _action_page.set_document_dirty(dirty)
 	if _action_state == null: return
 	var clean_title := _action_tab_title()
 	if _uses_dock_host() and not _action_tab_id.is_empty():
@@ -1629,7 +1651,6 @@ func _update_action_window_title() -> void:
 func _on_action_window_input(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed or event.echo or not (event.ctrl_pressed or event.meta_pressed): return
 	if event.keycode == KEY_S:
-		timeline._finish_rename(true)
 		save_document()
 	elif event.shift_pressed and event.keycode == KEY_K:
 		validate_document()
@@ -2246,6 +2267,10 @@ func _revert_rejected_property_view(resource: Resource) -> void:
 
 
 func _edit_batch(edits: Array, title: String, context: Resource = null) -> void:
+	# A cleared scene binding stays null until the first intentional FSM edit.
+	# Include the new reference in that edit's undo/redo history.
+	if entity_profile != null and entity_profile.fsm == null and edits[0].object == definition:
+		edits.push_front({"object": entity_profile, "changes": {"fsm": definition}})
 	var previous: Array[Dictionary] = []
 	for edit in edits:
 		var values := {}
@@ -2276,6 +2301,7 @@ func _apply_batch(edits: Array) -> void:
 
 
 func _changed() -> void:
+	if is_instance_valid(_action_page): _action_page.clear_save_status()
 	if _editing_standalone and not _standalone_owned:
 		_standalone_dirty = bool(dirty_provider.call()) if dirty_provider.is_valid() else Signature.signature(_standalone_graph) != _standalone_saved
 		call_deferred("refresh_standalone")
@@ -2811,14 +2837,17 @@ func _delete_track() -> void:
 
 
 func validate_document() -> PackedStringArray:
-	var errors := definition.validate()
+	var errors := PackedStringArray(["请先绑定 FSM 或新建入口状态。"]) if entity_profile != null and entity_profile.fsm == null else definition.validate()
+	if is_instance_valid(_action_page):
+		var range_error: String = _action_page.consume_range_error()
+		if not range_error.is_empty(): errors.append(range_error)
 	var checked_clips := {}
 	for state in definition.states:
 		if state == null or state.action == null or checked_clips.has(state.action): continue
 		checked_clips[state.action] = true
 		errors.append_array(state.action.validate_interval_overlaps())
 	if entity_profile == null:
-		_status.text = "结构校验通过；选择对象配置可校验共享黑板与蓝图。" if errors.is_empty() else "\n".join(errors)
+		report_save_status("结构校验通过；选择对象配置可校验共享黑板与蓝图。" if errors.is_empty() else "\n".join(errors), not errors.is_empty())
 		return errors
 	if shared_schema() != null:
 		errors.append_array(shared_schema().validate())
@@ -2852,66 +2881,115 @@ func validate_document() -> PackedStringArray:
 				continue
 			compiler.compile(interval.behavior.graph, shared_schema().fields, registry.snapshot())
 			errors.append_array(compiler.errors)
-	_status.text = "校验通过" if errors.is_empty() else "\n".join(errors)
+	report_save_status("校验通过" if errors.is_empty() else "\n".join(errors), not errors.is_empty())
 	return errors
 
 
+func _owned_property_panel() -> Control:
+	var panel: Control = document_host.property_panel if is_instance_valid(document_host) else _standalone_property_panel
+	return panel if is_instance_valid(panel) and panel.owner_editor == self else null
+
+
+func commit_pending_edits() -> void:
+	if is_instance_valid(_action_page): _action_page.commit_pending_edits()
+	var panel := _owned_property_panel()
+	if panel != null: panel.commit_pending_edits()
+	if is_instance_valid(_blend_page): _blend_page.commit_pending_edits()
+
+
+func report_save_status(message: String, is_error: bool = false) -> void:
+	if is_instance_valid(_status):
+		_status.text = message
+		_status.tooltip_text = message
+	if is_instance_valid(_action_page):
+		_action_page.report_save_status(message, is_error)
+	var panel := _owned_property_panel()
+	if panel != null: panel.set_status(message, is_error)
+
+
 func save_document() -> void:
-	if is_instance_valid(document_host) and is_instance_valid(document_host.property_panel) and document_host.property_panel.owner_editor == self:
-		document_host.property_panel.commit_pending_edits()
-	if is_instance_valid(_standalone_property_panel) and _standalone_property_panel.has_method("commit_pending_edits"):
-		_standalone_property_panel.commit_pending_edits()
+	commit_pending_edits()
 	if _editing_standalone and not _standalone_owned:
 		save_standalone()
 		return
-	if document_file().is_empty() and prefab_binding != null and is_instance_valid(document_host):
-		document_host.show_fsm(self)
+	if is_instance_valid(document_host):
 		for key in document_host.records:
 			if document_host.records[key].owner == self and document_host.records[key].kind == "fsm":
 				document_host.save_record(key)
-				break
-	elif document_file().is_empty(): _status.text = "请先在文件系统中创建并保存 FSM 资源"
-	else: _save_to(document_file())
+				return
+		report_save_status("未找到所属 FSM 文档，未保存。", true)
+	elif document_file().is_empty():
+		report_save_status("请先在文件系统中创建并保存 FSM 资源。", true)
+	else:
+		_save_to(document_file())
 
 
-func _save_to(path: String) -> void:
-	if prefab_binding != null:
-		if is_instance_valid(document_host): document_host.save_prefab_editor(self, path)
-		return
-	if path.contains("::") or path.get_extension().to_lower() not in ["tres", "res"]:
-		_status.text = "内嵌配置必须通过拥有它的预制体场景保存。"
-		return
-	if is_instance_valid(_blueprint_save) and _blueprint_save.visible: return
-	if not validate_document().is_empty(): return
-	if not _require_action_blueprint_files(path): return
-	var referenced_paths := {}
-	var new_graph_files := PackedStringArray()
+func _save_to(path: String) -> bool:
+	commit_pending_edits()
+	if is_instance_valid(document_host):
+		if prefab_binding != null: return document_host.save_prefab_editor(self, path)
+		return document_host.save_standalone_editor(self, path)
+	if prefab_binding != null or path.contains("::") or path.get_extension().to_lower() not in ["tres", "res"]:
+		report_save_status("内嵌配置必须通过拥有它的预制体场景保存。", true)
+		return false
+	if is_instance_valid(_blueprint_save) and _blueprint_save.visible:
+		report_save_status("请先选择内嵌动作蓝图的保存位置。", true)
+		return false
+	var files := {}
+	for resource in _local_store.paths:
+		if _contains_resource(document_root(), resource, {}): files[resource] = _local_store.path_for(resource)
+	if not _sync_local_files(files): return false
+	if not validate_document().is_empty():
+		report_save_status("FSM 校验失败，未保存：" + _status.text, true)
+		return false
+	if not _require_action_blueprint_files(path):
+		report_save_status(_status.text, true)
+		return false
+	files.clear()
+	_external_paths.merge(_local_store.paths)
+	_external_paths.erase(document_root())
 	for resource in _external_paths:
-		if not _contains_resource(document_root(), resource, {}): continue
+		if resource == document_root() or not _contains_resource(document_root(), resource, {}): continue
 		var dependency_path: String = _external_paths[resource]
 		if _same_file(path, dependency_path):
-			_status.text = "FSM 文件路径与已引用资源冲突，请选择其他位置。"
-			return
-		referenced_paths[resource] = dependency_path
-		if resource is BlueprintGraph and not FileAccess.file_exists(dependency_path): new_graph_files.append(dependency_path)
-	var dependencies := DocumentCopy.save_dependencies(referenced_paths)
-	for graph_path in new_graph_files:
-		if FileAccess.file_exists(graph_path): EditorInterface.get_resource_filesystem().update_file(graph_path)
-	if dependencies != OK:
-		_status.text = "关联资源保存失败：" + error_string(dependencies)
-		return
-	var result := ResourceSaver.save(document_root(), path)
-	if result != OK:
-		_status.text = "保存失败：%s" % error_string(result)
-		return
-	ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+			report_save_status("FSM 文件路径与已引用资源冲突，请选择其他位置。", true)
+			return false
+		files[resource] = dependency_path
+	files[document_root()] = path
+	if not _write_local_files(files): return false
 	if entity_profile != null: profile_path = path
 	else: document_path = path
 	dirty = false
 	_saved_signature = Signature.signature(document_root())
 	refresh()
-	_status.text = "已保存：" + path
+	report_save_status("已保存：" + path)
 	document_saved.emit(path)
+	return true
+
+
+func _sync_local_files(files: Dictionary) -> bool:
+	var reloaded := false
+	for path in files.values():
+		if _local_store.resource_for(path) == null: continue
+		var sync := _local_store.sync_external(path)
+		if not sync.ok or sync.conflict:
+			report_save_status("保存已中止：%s %s" % [path, sync.error], true)
+			return false
+		reloaded = reloaded or sync.reloaded
+	if reloaded: refresh()
+	return true
+
+
+func _write_local_files(files: Dictionary) -> bool:
+	var targets := _local_store.dirty_files(files)
+	var result := _local_store.save_external(files, targets)
+	if Engine.is_editor_hint():
+		for path in result.saved:
+			EditorInterface.get_resource_filesystem().update_file(path)
+	if not result.ok:
+		var partial := "" if result.saved.is_empty() else "已写入 %s。" % ", ".join(result.saved)
+		report_save_status("保存失败：%s%s" % [result.error, partial], true)
+	return result.ok
 
 
 func _action_blueprint_path(graph_resource: BlueprintGraph) -> String:
@@ -2924,7 +3002,7 @@ func _same_file(first: String, second: String) -> bool:
 	return first.simplify_path().nocasecmp_to(second.simplify_path()) == 0
 
 
-func _require_action_blueprint_files(fsm_path: String) -> bool:
+func _require_action_blueprint_files(fsm_path: String, allow_dialog: bool = true) -> bool:
 	var staged: Dictionary = _blueprint_extraction.get("paths", {}) if _blueprint_extraction.get("fsm_path") == fsm_path else {}
 	for state in definition.states:
 		if state == null or state.action == null: continue
@@ -2934,10 +3012,11 @@ func _require_action_blueprint_files(fsm_path: String) -> bool:
 			if staged.has(graph_resource): continue
 			var path := _action_blueprint_path(graph_resource)
 			if path.is_empty():
+				report_save_status("请为原有内嵌的动作蓝图「%s」选择独立文件。" % graph_resource.display_name, true)
+				if not allow_dialog: return false
 				ensure_workspace()
 				_blueprint_target.clear()
 				_blueprint_extraction = {"graph": graph_resource, "fsm_path": fsm_path, "paths": staged}
-				_status.text = "请为原有内嵌的动作蓝图「%s」选择独立文件。" % graph_resource.display_name
 				_request_action_blueprint_file("另存内嵌动作蓝图", graph_resource.display_name)
 				return false
 			_external_paths[graph_resource] = path
@@ -3046,8 +3125,6 @@ func _on_blend_tab_closed() -> void:
 
 func _handle_blend_shortcut(event: InputEventKey) -> bool:
 	if event.keycode == KEY_S:
-		if is_instance_valid(_blend_page) and _blend_page.has_method("commit_pending_edits"):
-			_blend_page.commit_pending_edits()
 		if event.shift_pressed and is_instance_valid(document_host) and document_host.has_method("save_all"):
 			document_host.save_all()
 			return true

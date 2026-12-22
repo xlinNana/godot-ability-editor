@@ -3,7 +3,7 @@ extends RefCounted
 ## A resource draft is saved by its owning PackedScene, never by a :: path.
 const Profile = preload("res://addons/ability_editor/resources/entity_profile.gd")
 const Copy = preload("res://addons/ability_editor/editor/document_copy.gd")
-const Store = preload("res://addons/ability_editor/editor/document_store.gd")
+const Log = preload("res://addons/ability_editor/core/px_log.gd")
 var scene_path: String = ""
 var node_path: NodePath = NodePath(".")
 var source_node: WeakRef
@@ -113,8 +113,9 @@ func bind_file(path: String, target_path: NodePath = NodePath("")) -> Resource:
 		var node := root.get_node_or_null(normalized_live)
 		if not bind_live(node, path): return null
 		return profile_of(node)
+	var disk_hash := file_hash()
 	var scene := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
-	if scene == null:
+	if scene == null or disk_hash.is_empty() or file_hash() != disk_hash:
 		_fail("无法加载对象预制体场景：" + path)
 		return null
 	var profile: Resource = null
@@ -138,7 +139,7 @@ func bind_file(path: String, target_path: NodePath = NodePath("")) -> Resource:
 	_remember_source_paths(profile)
 	baseline = _source_signature(profile)
 	_remember_animation_baselines(profile)
-	_file_baseline = file_hash()
+	_file_baseline = disk_hash
 	_file_mtime = file_mtime()
 	_pending_disk_visual_refresh = false
 	_disk_profile_baseline = baseline
@@ -177,7 +178,7 @@ static func packed_profile(scene: PackedScene, target_path: NodePath) -> Resourc
 	return null
 
 static func signature(profile: Resource) -> String:
-	return Store.new().file_signature(profile)
+	return Copy.file_signature(profile)
 
 
 func _remember_source_paths(profile: Resource) -> void:
@@ -206,15 +207,12 @@ func _collect_source_paths(value: Variant, root: Resource, visited: Dictionary, 
 
 
 func _source_signature(profile: Resource) -> String:
-	var source_store := Store.new()
-	# Saving an isolated file draft takes over its cached path. Godot then
-	# clears that path on the old Resource still referenced by the live scene.
-	# Its original file binding has not changed. Preserve that identity only
-	# for the exact old Resource when its path was cleared; replacements and
-	# resources with a real new path still participate in conflict detection.
+	var original_paths := {}
+	# Older editors could clear the path on a cached resource still in use.
+	# Keep that identity only for the exact original instance.
 	for resource in _source_external_paths:
-		if resource.resource_path.is_empty(): source_store.paths[resource] = _source_external_paths[resource]
-	return source_store.file_signature(profile)
+		if resource.resource_path.is_empty(): original_paths[resource] = _source_external_paths[resource]
+	return Copy.file_signature(profile, original_paths)
 
 
 func _remember_animation_baselines(profile: Resource) -> void:
@@ -249,8 +247,7 @@ func can_refresh_visual(source: Resource, draft_visual_signature: String) -> boo
 
 func refresh_source_identity(source: Resource) -> void:
 	# An offline document can later be opened as a live scene. Equal stored
-	# content may now use different Resource instances; remember those before
-	# saving external drafts can take over their cached paths.
+	# content may now use different Resource instances.
 	if source != null and file_hash() == _file_baseline and _source_signature(source) == baseline:
 		_remember_source_paths(source)
 
@@ -270,12 +267,30 @@ func accept_clean_source(source: Resource, disk_synced: bool = true) -> void:
 	_remember_source_paths(source)
 	baseline = _source_signature(source)
 	_remember_animation_baselines(source)
+	# A live Inspector edit alone says nothing about the file on disk.
+	if not disk_synced: return
 	var current_hash := file_hash()
-	if disk_synced or current_hash != _file_baseline:
-		_file_baseline = current_hash
-		_file_mtime = file_mtime()
-		_disk_profile_baseline = baseline
-		_pending_disk_visual_refresh = false
+	var disk := _read_disk_profile(scene_path, current_hash)
+	if disk == null or signature(disk) != baseline:
+		Log.warn("FSM", "PrefabBinding", "SCENE_BASELINE_MISMATCH", "预制体来源与磁盘不一致，保留原磁盘基线。", {
+			"path": scene_path, "node": node_path, "baseline_hash": _file_baseline, "disk_hash": current_hash,
+		})
+		return
+	_accept_disk_version(current_hash, baseline)
+
+
+func _read_disk_profile(path: String, expected_hash: String) -> Resource:
+	if expected_hash.is_empty(): return null
+	var scene := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+	if scene == null or Copy.disk_hash(path) != expected_hash: return null
+	return packed_profile(scene, node_path)
+
+
+func _accept_disk_version(disk_hash: String, profile_signature: String) -> void:
+	_file_baseline = disk_hash
+	_file_mtime = file_mtime()
+	_disk_profile_baseline = profile_signature
+	_pending_disk_visual_refresh = false
 
 
 func restore_external_paths(source: Variant, draft: Variant, external: Dictionary, root: Resource = null, visited: Dictionary = {}) -> void:
@@ -306,7 +321,7 @@ func source_file_for(resource: Resource) -> String:
 	return resource.resource_path if not resource.resource_path.is_empty() else _source_external_paths.get(resource, "")
 
 func file_hash() -> String:
-	return FileAccess.get_sha256(scene_path) if not scene_path.is_empty() and FileAccess.file_exists(scene_path) else ""
+	return Copy.disk_hash(scene_path) if not scene_path.is_empty() else ""
 
 func file_mtime() -> int:
 	return FileAccess.get_modified_time(scene_path) if not scene_path.is_empty() else 0
@@ -315,9 +330,9 @@ func refresh_source_location() -> void:
 	var root: Node = source_root.get_ref() if source_root != null else null
 	if scene_path.is_empty() and is_instance_valid(root) and not root.scene_file_path.is_empty():
 		scene_path = root.scene_file_path
-		_file_baseline = file_hash()
-		_file_mtime = file_mtime()
-		_disk_profile_baseline = baseline
+		var disk_hash := file_hash()
+		var disk := _read_disk_profile(scene_path, disk_hash)
+		if disk != null: _accept_disk_version(disk_hash, signature(disk))
 
 
 func key() -> String:
@@ -337,15 +352,26 @@ func source_profile() -> Resource:
 func note_scene_saved() -> void:
 	# Another document in this workspace may own a different prefab node in
 	# this same scene. Its private authoring draft remains independent.
-	var current := source_profile()
-	if current != null and (_source_signature(current) == baseline or _non_visual_signature(current) == _non_visual_baseline):
-		_file_baseline = file_hash()
-		_file_mtime = file_mtime()
-		if _source_signature(current) == baseline:
-			_disk_profile_baseline = baseline
-			_pending_disk_visual_refresh = false
-		else:
-			_pending_disk_visual_refresh = true
+	var disk_hash := file_hash()
+	var disk := _read_disk_profile(scene_path, disk_hash)
+	if disk == null: return
+	var disk_signature := signature(disk)
+	var live := live_source_profile()
+	if live != null and _source_signature(live) != disk_signature: return
+	var visual_only := disk_signature != baseline and _non_visual_signature(disk) == _non_visual_baseline
+	# Keep offline changes discoverable by sync_clean_prefab_context().
+	if live == null and disk_signature != baseline and not visual_only: return
+	_accept_disk_version(disk_hash, disk_signature)
+	_pending_disk_visual_refresh = visual_only
+
+
+func _check_scene_hash() -> bool:
+	var current := file_hash()
+	if current == _file_baseline: return true
+	Log.warn("FSM", "PrefabBinding", "SCENE_CONFLICT", "预制体磁盘版本已变，停止保存。", {
+		"path": scene_path, "node": node_path, "baseline_hash": _file_baseline, "disk_hash": current,
+	})
+	return _fail("预制体文件已由其他编辑入口修改，请重新打开后合并更改。")
 
 
 func _preflight_without_scene_switch(destination: String = "") -> bool:
@@ -360,8 +386,7 @@ func _preflight_without_scene_switch(destination: String = "") -> bool:
 	var target_path := destination if not destination.is_empty() else scene_path
 	if target_path.is_empty() or target_path.contains("::") or target_path.get_extension().to_lower() not in ["tscn", "scn"]:
 		return _fail("请将对象预制体保存为 .tscn 场景。")
-	if file_hash() != _file_baseline:
-		return _fail("预制体文件已由其他编辑入口修改，请重新打开后合并更改。")
+	if not _check_scene_hash(): return false
 	var live_current := live_source_profile()
 	var current := live_current if live_current != null else source_profile()
 	refresh_source_identity(current)
@@ -370,12 +395,16 @@ func _preflight_without_scene_switch(destination: String = "") -> bool:
 	return true
 
 
+func _is_scene_open() -> bool:
+	return Engine.is_editor_hint() and scene_path in EditorInterface.get_open_scenes()
+
+
 func needs_scene_switch(destination: String = "") -> bool:
 	var saved_error := last_error
 	var saved_flag := requires_scene_switch
 	var ok := _preflight_without_scene_switch(destination)
-	var edited_root := EditorInterface.get_edited_scene_root()
-	var needed := ok and scene_path in EditorInterface.get_open_scenes() and (edited_root == null or edited_root.scene_file_path != scene_path)
+	var edited_root := _edited_scene_root()
+	var needed := ok and _is_scene_open() and (edited_root == null or edited_root.scene_file_path != scene_path)
 	last_error = saved_error
 	requires_scene_switch = saved_flag
 	return needed
@@ -383,8 +412,8 @@ func needs_scene_switch(destination: String = "") -> bool:
 
 func can_save(destination: String = "") -> bool:
 	if not _preflight_without_scene_switch(destination): return false
-	var edited_root := EditorInterface.get_edited_scene_root()
-	if scene_path in EditorInterface.get_open_scenes() and (edited_root == null or edited_root.scene_file_path != scene_path):
+	var edited_root := _edited_scene_root()
+	if _is_scene_open() and (edited_root == null or edited_root.scene_file_path != scene_path):
 		requires_scene_switch = true
 		return _fail("请切回预制体所属场景「%s」再保存，以保留其未保存改动。" % scene_path.get_file())
 	return true
@@ -392,34 +421,37 @@ func can_save(destination: String = "") -> bool:
 
 func save(profile: Resource, destination: String = "", external: Dictionary = {}) -> bool:
 	if not can_save(destination): return false
-	last_error = ""
 	var target_path := destination if not destination.is_empty() else scene_path
-	if target_path.is_empty() or target_path.contains("::") or target_path.get_extension().to_lower() not in ["tscn", "scn"]:
-		return _fail("请将对象预制体保存为 .tscn 场景。")
-	if file_hash() != _file_baseline:
-		return _fail("预制体文件已由其他编辑入口修改，请重新打开后合并更改。")
-	var applied: Resource = _materialized_copy(profile, external)
-	var root := EditorInterface.get_edited_scene_root()
+	var expected := Copy.file_signature(profile, external)
+	var before := Copy.disk_hash(target_path)
+	Log.info("FSM", "PrefabBinding", "SCENE_SAVE", "开始保存预制体。", {
+		"path": target_path, "node": node_path, "hash_before": before, "draft_signature": expected,
+	})
+	var applied := _materialized_copy(profile, external)
+	if signature(applied) != expected:
+		return _fail("预制体外置引用与草稿不一致，未保存场景：" + target_path)
+	var root := _edited_scene_root()
 	var live: bool = root != null and (root.scene_file_path == scene_path or (scene_path.is_empty() and source_node != null and is_instance_valid(source_node.get_ref()) and (root == source_node.get_ref() or root.is_ancestor_of(source_node.get_ref()))))
+	var node: Node
+	var previous: Resource
 	if live:
-		var node := root.get_node_or_null(node_path)
-		var current := profile_of(node)
-		refresh_source_identity(current)
-		if current == null or _source_signature(current) != baseline:
+		node = root.get_node_or_null(node_path)
+		previous = profile_of(node)
+		refresh_source_identity(previous)
+		if previous == null or _source_signature(previous) != baseline:
 			return _fail("预制体配置已在场景中修改，请重新打开后合并更改。")
-		node.apply_entity_profile(applied)
+		if not _check_scene_hash(): return false
+		if not node.apply_entity_profile(applied):
+			return _fail("无法将预制体配置应用到场景节点：" + String(node_path))
 		if root.scene_file_path == target_path:
 			var result := EditorInterface.save_scene()
 			if result != OK:
-				node.apply_entity_profile(current)
+				node.apply_entity_profile(previous)
 				return _fail("预制体保存失败：" + error_string(result))
 		else:
 			EditorInterface.save_scene_as(target_path)
-			if not FileAccess.file_exists(target_path):
-				node.apply_entity_profile(current)
-				return _fail("预制体场景另存失败。")
 	else:
-		if scene_path in EditorInterface.get_open_scenes():
+		if _is_scene_open():
 			return _fail("预制体场景「%s」仍在编辑器中打开，请切回该场景后保存，以保留其未保存改动。" % scene_path.get_file())
 		var scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
 		if scene == null: return _fail("源预制体场景不存在。")
@@ -431,20 +463,34 @@ func save(profile: Resource, destination: String = "", external: Dictionary = {}
 		for property in applied.get_property_list():
 			if property.name != &"script" and (property.usage & PROPERTY_USAGE_STORAGE) != 0:
 				current.set(property.name, applied.get(property.name))
+		if not _check_scene_hash(): return false
 		var result := ResourceSaver.save(scene, target_path)
 		if result != OK: return _fail("预制体保存失败：" + error_string(result))
+	# EditorInterface can still expose the just-applied live profile on a
+	# failed save. Only a stable, independent read of the target proves it.
+	var after := Copy.disk_hash(target_path)
+	var disk := _read_disk_profile(target_path, after)
+	var saved_source := profile_of(node) if live else disk
+	var disk_signature := signature(disk) if disk != null else ""
+	var source_signature := signature(saved_source) if saved_source != null else ""
+	var verification := {
+		"path": target_path, "node": node_path, "hash_before": before, "hash_after": after,
+		"draft_signature": expected, "disk_signature": disk_signature, "source_signature": source_signature,
+	}
+	if disk_signature != expected or source_signature != expected:
+		if live and is_instance_valid(node) and saved_source == applied:
+			node.apply_entity_profile(previous)
+		Log.warn("FSM", "PrefabBinding", "SCENE_VERIFY_FAILED", "预制体保存后验签失败。", verification)
+		return _fail("预制体保存后复核失败，磁盘或场景节点与草稿不一致：" + target_path)
+	Log.info("FSM", "PrefabBinding", "SCENE_VERIFIED", "预制体保存后已独立读盘验签。", verification)
 	scene_path = target_path
-	var saved_source := source_profile()
-	if saved_source == null: saved_source = applied
 	_remember_source_paths(saved_source)
-	baseline = _source_signature(saved_source)
+	baseline = disk_signature
 	_remember_animation_baselines(saved_source)
-	_file_baseline = file_hash()
-	_file_mtime = file_mtime()
-	_disk_profile_baseline = baseline
-	_pending_disk_visual_refresh = false
-	if not live: EditorInterface.get_resource_filesystem().update_file(scene_path)
+	_accept_disk_version(after, disk_signature)
+	if not live and Engine.is_editor_hint(): EditorInterface.get_resource_filesystem().update_file(scene_path)
 	return true
+
 
 static func _materialized_copy(profile: Resource, external: Dictionary = {}) -> Resource:
 	return Copy._clone_for_save(profile, profile, external, {}, {})

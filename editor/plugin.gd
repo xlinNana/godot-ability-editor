@@ -2,6 +2,7 @@
 extends EditorPlugin
 
 const DocumentWorkspace = preload("res://addons/ability_editor/editor/document_workspace.gd")
+const TimelineMcp = preload("res://addons/ability_editor/editor/timeline_mcp_handler.gd")
 const Definition = preload("res://addons/ability_editor/resources/fsm_definition.gd")
 const Profile = preload("res://addons/ability_editor/resources/entity_profile.gd")
 const ActionClip = preload("res://addons/ability_editor/resources/action_clip.gd")
@@ -39,6 +40,7 @@ var _pending_generated_prefab_path: String = ""
 var _pending_generated_entity_path: NodePath = NodePath(".")
 var _generated_prefab_scan_started: bool = false
 var _animation_context_poll: float = 0.0
+var _mcp_sync_elapsed := 0.0
 
 
 func _enter_tree() -> void:
@@ -90,6 +92,7 @@ func _enter_tree() -> void:
 	_input_map_exporter = InputMapExport.new()
 	add_export_plugin(_input_map_exporter)
 	scene_saved.connect(_on_native_scene_saved)
+	TimelineMcp.sync_registration()
 	set_process(true)
 
 
@@ -177,6 +180,7 @@ func _notify_input_map_changed() -> void:
 
 
 func _exit_tree() -> void:
+	TimelineMcp.unregister()
 	Log.info("CORE", "Plugin", "PLUGIN_EXIT", "AbilityEditor plugin disabled")
 	remove_tool_menu_item("FSM / 蓝图编辑器")
 	remove_tool_menu_item("实体运行监控")
@@ -435,6 +439,10 @@ func _on_native_scene_saved(path: String) -> void:
 
 
 func _process(_delta: float) -> void:
+	_mcp_sync_elapsed += _delta
+	if _mcp_sync_elapsed >= 2.0:
+		_mcp_sync_elapsed = 0.0
+		TimelineMcp.sync_registration()
 	_animation_context_poll += _delta
 	if _animation_context_poll >= 0.3:
 		_animation_context_poll = 0.0
@@ -498,8 +506,18 @@ func _get_unsaved_status(for_scene: String = "") -> String:
 	return workspace.unsaved_status(for_scene) if is_instance_valid(workspace) else ""
 
 
+func document_summaries() -> Array:
+	return workspace.document_summaries() if is_instance_valid(workspace) else []
+
+
+func save_all_safe() -> Dictionary:
+	if is_instance_valid(workspace): return workspace.save_all_safe()
+	return {"ok": true, "saved": [], "failed": [], "conflicts": []}
+
+
 func _save_external_data() -> void:
 	if _native_save_pending: return
 	if is_instance_valid(workspace) and workspace.saving_prefab: return
-	if is_instance_valid(workspace): workspace.save_all()
-	elif is_instance_valid(panel) and (panel.dirty or panel._standalone_dirty): panel.save_document()
+	if is_instance_valid(workspace):
+		Log.info("EDITOR", "Plugin", "SAVE_EXTERNAL_DATA", "Godot 请求保存外置文档")
+		workspace.save_all_safe()

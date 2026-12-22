@@ -78,7 +78,7 @@ FSM 主窗口移除了常驻的右侧配置面板，仅在右侧保留 **黑板*
 
 | 快捷键 | 功能 |
 | --- | --- |
-| Ctrl+S | 保存当前标签文档及其外部依赖 |
+| Ctrl+S | 保存当前文档和已修改的外置依赖。Timeline / BlendSpace 子页签保存所属 FSM 文档 |
 | Ctrl+Shift+S | 保存工作区内所有已打开文档的修改 |
 | Ctrl+Z / Ctrl+Y 或 Ctrl+Shift+Z | 撤销 / 重做 |
 | Ctrl+W | 关闭当前标签 |
@@ -119,7 +119,7 @@ FSM 主窗口移除了常驻的右侧配置面板，仅在右侧保留 **黑板*
 
 双击 State 图块的标题或主体（包括动作名称），或右键状态选择“编辑动作”，会在独立的原生 Timeline 窗口中显示动画预览与轨道编辑；未绑定动作时会创建动作。每个 FSM 文档拥有自己的 Timeline 窗口，可同时打开不同 FSM 的动作。窗口可移动、缩放和最大化，FSM 状态图与共享黑板保持可用，可以并排调整。单击其他 State 或转换连线只切换配置页，不会切换当前 Timeline；双击同一 FSM 的另一 State 则在该文档的 Timeline 窗口切换动作。窗口标题显示所属 State 与未保存标记。
 
-Timeline 与所属 FSM 共享同一份编辑副本、保存入口和撤销历史；窗口内“保存 FSM”与 Ctrl+S 保存整个文档。点击“关闭时间轴”或窗口关闭按钮只收起窗口并暂停预览，重新打开保留播放头、窗口位置与大小。切换 FSM 标签保留各文档的 Timeline；关闭所属 FSM 标签或删除当前 Timeline 所属 State 会关闭对应窗口。姿态播放与时间轴播放头保持同步。
+Timeline 与所属 FSM 共享草稿和撤销历史。激活 Timeline 或 BlendSpace 子页签后，点击工作区标题栏「保存」或按 Ctrl+S 可保存所属 FSM 文档。保存前会提交正在编辑的帧范围、就地重命名和右侧属性输入，再校验整张 FSM。预制体引用的外置 FSM 有修改时，页签和属性栏显示 `*`。Timeline 底部显示保存结果，悬停可查看完整错误。点击“关闭时间轴”或窗口关闭按钮只收起窗口并暂停预览，重新打开保留播放头、窗口位置与大小。切换 FSM 标签保留各文档的 Timeline；关闭所属 FSM 标签或删除当前 Timeline 所属 State 会关闭对应窗口。姿态播放与时间轴播放头保持同步。
 
 窗口顶部“置顶”开关可让 Timeline 保持在其他窗口上方，启用后显示“已置顶”，再次点击取消。切换 State 或关闭后重新打开同一窗口会保留此状态；置顶只影响窗口，不修改 FSM 资源。工作区使用统一的炭灰底色并铺满窗口，顶部控件保留内边距，缩放和最大化不会露出灰色空边。
 
@@ -205,9 +205,52 @@ Tag 引用保存稳定 ID，重命名无需改写动作资源，时间轴与选�
 
 轨道或行为配置错误会保留提示，但不阻断有效动画的姿态预览，方便边看动画边修复时间轴。无效的帧率、总帧数、播放倍率及动画或骨骼绑定错误仍会阻止预览；保存与 FSM 运行继续执行完整配置校验。错放轨道的区间可以拖到与其实际行为类型匹配的轨道，目标区间不能重叠。
 
-图与轨道编辑支持 Godot 撤销重做。文件加载为独立编辑副本，只有保存按钮或 Ctrl+S 才写盘，外部蓝图与黑板保留文件引用；撤销到保存内容后清除未修改标记。保存前校验资源结构；动画绑定由适配器在接入具体骨架时检查。
+图与轨道编辑支持 Godot 撤销重做。撤销到已保存的内容会清除 `*`。保存前校验资源结构，动画绑定由适配器在接入具体骨架时检查。
+
+### 磁盘变更与保存
+
+- 工作区为每个外置文件共享一份隔离草稿，按文件记录磁盘 SHA-256、保存时的内容签名和草稿版本。保存只写有修改的文件。仅修改外置 FSM 时，预制体场景保持不变。
+- 文件系统通知或工作区、浮动窗口重新获焦时会检查磁盘版本。干净的草稿自动重载。若本地和磁盘均有修改，Godot 自动保存会跳过冲突文档。手动保存时可选择从磁盘重载冲突文件、强制覆盖对应磁盘版本或取消。重载会丢弃这些文件的本地修改和撤销历史。
+- 写入后独立读盘并核对签名，原位更新已有资源缓存。多文件保存中途失败时，已写入并核验的文件保留保存结果，提示中列出已保存文件和失败原因。可在 `user://projectx_logs/ability_editor.log` 中查看文件哈希、签名及冲突记录。
+- 插件和工作区提供 `document_summaries()` 与 `save_all_safe()`。前者先提交当前输入，返回每份文档的 `key`、`kind`、`path`、`state`（`clean`、`dirty`、`conflict`、`pending_dialog`）及冲突路径等信息。后者不弹窗，返回 `{ok, saved, failed, conflicts}`，后三项是文档摘要列表。
+- 按文件访问可用工作区的 `documents_for_file(path)` 和存储层的 `resource_for(path)`。两层均支持 `external_state(path)` 查询当前 `disk_hash`、`baseline_hash`、`revision` 和脏状态。界面集成请调用工作区的 `sync_external(path)`，以同步选区、历史和界面。只有明确放弃本地更改时才传入第二个参数 `true`。
 
 运行调试会话下，FSM 状态图自动高亮当前播放的状态与动作播放进度、高亮当前可跳转的连线（含流光指示及刚触发连线闪烁），并在画布顶部展示最近 8 个历史动作；通过「工具 → 实体运行监控」或工作区顶部的「运行监控」按钮可打开独立监控窗口，查看选中实体的属性、黑板、蓝图私有变量、Tag、系统状态、Buff 与动作历史。节点断点、任意骨架重定向和动画资产浏览器尚未实现。
+
+### 通过 MCP 编辑 Timeline
+
+启用 `godot_ai` 后可通过 `custom_manage(op="invoke", params={"tool_name": "timeline_get_document", "params": {"fsm_path": "res://FSM/hero.tres"}})` 调用。也可以传 `prefab_path` 定位其引用的外置 FSM。场景中有多个实体时，用 `node_path` 指定目标。插件未安装时，工作区仍可独立使用。
+
+| 工具 | 行为 |
+| --- | --- |
+| `timeline_get_document` | 读取工作区草稿或磁盘快照。可选 `state_id`。返回 `disk_hash`、`draft_revision`、`dirty`、`conflict` 和 `states`，每个状态包含 `clip`、`tracks`、`intervals`、`events`。 |
+| `timeline_apply_edits` | 依序在副本上应用 `operations`，整张 FSM 校验通过后提交。已打开时整批可一次撤销，默认只改草稿。未打开时默认验签写盘，显式 `auto_save: false` 只返回预演快照，后续保存需重新提交这批操作。 |
+| `timeline_validate` | 返回 `ok` 和 `errors`。默认检查整张 FSM，传 `state_id` 可检查单个状态的动作。 |
+| `timeline_save` | 安全保存工作区中的目标 FSM，返回 `saved_paths`、新版本、`errors` 与 `conflicts`。未打开或无修改时不写盘。 |
+
+编辑和保存都必须传入最近一次结果的 `disk_hash` 作为 `expected_hash`。工作区已打开时建议同时传 `expected_revision`，取值为最新的 `draft_revision`。有外部冲突或版本不符时返回 `VERSION_CONFLICT`，可从 `error.data` 获取 `current_hash` 和 `current_revision`。重新读取草稿并核对修改后再提交。写入范围仅限目标 FSM，不会连带保存预制体、蓝图或其他外置资源。
+
+以下是 `timeline_apply_edits` 的参数示例，使用前请替换路径、状态 ID 和版本值。
+
+```json
+{
+  "fsm_path": "res://FSM/hero.tres",
+  "expected_hash": "<disk_hash>",
+  "expected_revision": 1,
+  "state_id": "attack",
+  "operations": [
+    {"op": "update_clip", "total_frames": 30, "looping": false},
+    {"op": "add_track", "index": 0, "kind": "behavior", "display_name": "攻击"},
+    {"op": "add_interval", "track": 0, "id": "stop", "start_frame": 0, "end_frame": 8, "behavior": {"type": "movement_policy", "properties": {"mode": "stop"}}},
+    {"op": "add_event", "track": 0, "id": "hit", "frame": 6, "event_name": "hit"}
+  ]
+}
+```
+
+- 同批编辑多个状态时，省略顶层 `state_id`，为每个操作分别指定。字段可直接写在操作内，或放入 `changes`。修改 `total_frames` 会按比例调整已有事件和区间。
+- `add_track`、`update_track`、`remove_track` 使用从 0 开始的 `index`。新增默认追加，`kind` 支持 `behavior`、`state`、`tag`、`blueprint`。`reorder_track` 使用 `from_index` 和 `to_index`。重排时内容跟随，删除时一并移除。
+- `add_interval`、`add_event` 使用 `track` 指定轨道。区间使用左闭右开的 `[start_frame, end_frame)`，事件使用 `frame`。`update_interval`、`remove_interval`、`update_event`、`remove_event` 通过 `id` 或数组 `index` 定位。
+- `behavior` 可用 `type` 别名、`class_name` 或项目内的 `script_path` 选择可无参实例化的 `PXActionBehavior` 子类，通过 `properties` 设置存储属性。更新时可只传 `properties`。向量用数值数组。内置别名有 `movement_policy`、`velocity_change`、`capture_animation_velocity`、`apply_animation_velocity`、`system_state`、`action_tag`、`send_event`、`character_event` 和 `blueprint`。
 
 ## 状态别名与导管
 

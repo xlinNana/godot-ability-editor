@@ -65,6 +65,7 @@ var _header_key: Array = []
 var _owns_cache: Dictionary = {}
 var _sanitize_pending: bool = false
 var _disposed: bool = false
+var _committing_pending: bool = false
 
 
 func _init() -> void:
@@ -252,7 +253,7 @@ func inspect_resource(owner: Control, resource: Resource, context: Resource = nu
 	var changed_owner: bool = owner_editor != owner
 	var changed_context: bool = changed_owner or inspection_context != context
 	var changed_resource: bool = _resource != resource
-	if changed_owner or changed_resource:
+	if changed_context or changed_resource:
 		commit_pending_edits()
 	if changed_owner:
 		_history.clear()
@@ -318,6 +319,7 @@ func refresh_view() -> void:
 
 func set_status(message: String, is_error: bool = false) -> void:
 	if not is_instance_valid(_status): return
+	_sync_header()
 	_status.text = message
 	_status.visible = not message.is_empty()
 	_status.add_theme_color_override("font_color", WorkspaceTheme.DANGER if is_error else WorkspaceTheme.MUTED)
@@ -353,6 +355,7 @@ func _undo(redo: bool) -> void:
 
 func clear_owner(owner: Control) -> void:
 	if owner_editor != owner: return
+	commit_pending_edits()
 	owner_editor = null
 	_clear_target()
 
@@ -493,6 +496,7 @@ func _read(object: Object, property_name: StringName) -> Variant:
 
 
 func prepare_for_reparent() -> void:
+	commit_pending_edits()
 	# Transient reparenting between DockHostWindows must preserve edited target,
 	# history, and owner binding.
 	_release_embedded_preview_controls(self)
@@ -772,9 +776,26 @@ static func _mark_chrome_hidden(node: Node) -> void:
 
 
 func commit_pending_edits() -> void:
+	if _disposed or _committing_pending or not is_instance_valid(inspector) or not inspector.is_inside_tree():
+		return
+	var focus := inspector.get_viewport().gui_get_focus_owner()
+	if not is_instance_valid(focus) or not inspector.is_ancestor_of(focus):
+		return
+	# A nested behavior inspector shares this viewport. Commit only its focused
+	# input, while the native EditorProperty still points at the original owner.
+	_committing_pending = true
 	var config := _find_transition_configuration(inspector)
-	if is_instance_valid(config) and config.has_method("commit_pending_edits"):
+	if is_instance_valid(config) and config.is_ancestor_of(focus) and config.has_method("commit_pending_edits"):
 		config.call("commit_pending_edits")
+	elif focus is LineEdit and focus.editable:
+		var spin := focus.get_parent() as SpinBox
+		if spin != null:
+			spin.apply()
+		else:
+			focus.text_submitted.emit(focus.text)
+	if is_instance_valid(focus) and (focus is LineEdit or focus is TextEdit) and focus.has_focus():
+		focus.release_focus()
+	_committing_pending = false
 
 
 func refresh_tags() -> void:

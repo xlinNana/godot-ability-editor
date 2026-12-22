@@ -1053,6 +1053,9 @@ func _on_size_changed() -> void:
 func _on_focus_entered() -> void:
 	_window_focused_state = true
 	_sync_window_rim()
+	# The main titlebar saves the last focused document, which may live in a
+	# floating Timeline. A click on its buttons must not activate another tab.
+	if get_left_chrome_rect().has_point(get_mouse_position()): return
 	window_focused.emit(window_id)
 
 
@@ -1196,7 +1199,8 @@ func _on_window_input(event: InputEvent) -> void:
 			if is_instance_valid(view) and view.get_pane_rect_in_window().has_point(event.position):
 				if gid != focused_group_id:
 					set_focused_group(gid)
-					group_focused.emit(window_id, gid)
+				# The pane may regain focus after a titlebar-only click.
+				group_focused.emit(window_id, gid)
 				break
 		return
 
