@@ -770,6 +770,8 @@ func show_window(grab: bool = true) -> void:
 		initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
 		_has_shown = true
 	if _maximized:
+		if not _restore_rect.has_area():
+			_restore_rect = Rect2i(position, size)
 		_apply_maximized_bounds()
 	_sync_window_controls()
 	if grab:
@@ -816,9 +818,15 @@ func _sync_pin_button() -> void:
 
 
 func get_window_geometry() -> Dictionary:
-	var rect := _restore_rect if (_maximized and _restore_rect.has_area()) else Rect2i(position, size)
+	# A hidden host has no native position yet. Preserve a previously restored
+	# rect, but never turn the default (0, 0) into a saved placement.
+	var rect := _restore_rect
+	if _has_shown and not (_maximized and rect.has_area()):
+		rect = Rect2i(position, size)
+	var valid := rect.has_area() and (rect.position != Vector2i.ZERO or initial_position == Window.WINDOW_INITIAL_POSITION_ABSOLUTE)
 	return {
-		"rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y],
+		"rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y] if valid else [],
+		"position_valid": valid,
 		"maximized": _maximized,
 		"pinned": _pinned,
 	}
@@ -834,10 +842,13 @@ func apply_window_geometry(data: Dictionary) -> void:
 		var rw := maxi(min_size.x, int(raw_rect[2]))
 		var rh := maxi(min_size.y, int(raw_rect[3]))
 		var clamped := clamp_rect_to_screens(Rect2i(rx, ry, rw, rh))
-		initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
-		_restore_rect = clamped
 		size = clamped.size
-		position = clamped.position
+		# Legacy layouts may contain an unshown window's placeholder origin.
+		# Explicitly recorded positions can still be exactly (0, 0).
+		if bool(data.get("position_valid", rx != 0 or ry != 0)):
+			initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
+			_restore_rect = clamped
+			position = clamped.position
 	_maximized = bool(data.get("maximized", false))
 	if _maximized and visible and DisplayServer.get_name() != "headless":
 		_apply_maximized_bounds()

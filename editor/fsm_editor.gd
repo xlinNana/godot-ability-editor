@@ -63,6 +63,7 @@ var _standalone_external: Dictionary = {}
 var _standalone_saved: String = ""
 var _standalone_dirty: bool = false
 var _editing_standalone: bool = false
+var _refresh_on_show: bool = false
 var _standalone_owned: bool = false
 var _context_menu: PopupMenu
 var _context_point: Vector2
@@ -89,8 +90,26 @@ var _selected_item: Resource
 var _selected_track: Resource
 var _clip: Clip
 var _node_ids: Dictionary = {}
-var _load_dialog: EditorFileDialog
-var _save_dialog: EditorFileDialog
+# Legacy standalone callers access these dialogs directly. Workspace hosts do
+# not need them, so keep that API without building native dialogs on every tab.
+var _load_dialog: EditorFileDialog:
+	get:
+		if Engine.is_editor_hint() and not is_instance_valid(_load_dialog):
+			_load_dialog = _new_resource_dialog("*.tres ; FSM Resource")
+			_load_dialog.file_selected.connect(func(path: String) -> void:
+				var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+				if resource is Definition: offer_document(resource, path)
+				else: _status.text = "请选择 PXFsmDefinition 资源")
+			add_child(_load_dialog)
+		return _load_dialog
+var _save_dialog: EditorFileDialog:
+	get:
+		if Engine.is_editor_hint() and not is_instance_valid(_save_dialog):
+			_save_dialog = _new_resource_dialog("*.tres ; FSM Resource", EditorFileDialog.FILE_MODE_SAVE_FILE)
+			_save_dialog.current_file = "fsm.tres"
+			_save_dialog.file_selected.connect(_save_to)
+			add_child(_save_dialog)
+		return _save_dialog
 var _confirm: ConfirmationDialog
 var _pending_document: Resource
 var _pending_path: String
@@ -136,7 +155,16 @@ var _blueprint_load: EditorFileDialog
 var _blueprint_save: EditorFileDialog
 var _blueprint_target: Dictionary = {}
 var _blueprint_extraction: Dictionary = {}
-var _role_load: EditorFileDialog
+var _role_load: EditorFileDialog:
+	get:
+		if Engine.is_editor_hint() and not is_instance_valid(_role_load):
+			_role_load = _new_resource_dialog("*.tres ; Blueprint Graph")
+			_role_load.file_selected.connect(func(path: String) -> void:
+				var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+				if resource is BlueprintGraph: _bind_object_blueprint(resource)
+				else: _status.text = "请选择蓝图资源")
+			add_child(_role_load)
+		return _role_load
 var _role_empty: VBoxContainer
 var _editing_role: bool = false
 var _top_role_mode: bool = false
@@ -277,9 +305,9 @@ func _ready() -> void:
 	_edges.item_selected.connect(_on_transition_list_selected)
 	_edges.item_activated.connect(_on_transition_list_activated)
 	_action_page = ActionEditor.new()
+	_action_page.hide()
 	add_child(_action_page)
 	_action_page.animation_picker.profile_provider = animation_profile
-	_action_page.hide()
 	timeline = _action_page.timeline
 	preview = _action_page.preview
 	_action_page.back_requested.connect(_show_graph_page)
@@ -329,23 +357,6 @@ func _ready() -> void:
 	shortcuts_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_row.add_child(shortcuts_hint)
 
-	if Engine.is_editor_hint():
-		_load_dialog = EditorFileDialog.new()
-		_load_dialog.access = EditorFileDialog.ACCESS_RESOURCES
-		_load_dialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
-		_load_dialog.filters = PackedStringArray(["*.tres ; FSM Resource"])
-		_load_dialog.file_selected.connect(func(path: String) -> void:
-			var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
-			if resource is Definition: offer_document(resource, path)
-			else: _status.text = "请选择 PXFsmDefinition 资源")
-		add_child(_load_dialog)
-		_save_dialog = EditorFileDialog.new()
-		_save_dialog.access = EditorFileDialog.ACCESS_RESOURCES
-		_save_dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
-		_save_dialog.filters = PackedStringArray(["*.tres ; FSM Resource"])
-		_save_dialog.current_file = "fsm.tres"
-		_save_dialog.file_selected.connect(_save_to)
-		add_child(_save_dialog)
 	_confirm = ConfirmationDialog.new()
 	_confirm.theme = WorkspaceTheme.workspace()
 	_confirm.dialog_text = "当前 FSM 有未保存修改，是否丢弃并打开另一份配置？"
@@ -357,6 +368,7 @@ func _ready() -> void:
 		_pending_document = null)
 	_confirm.canceled.connect(func() -> void: _pending_document = null)
 	add_child(_confirm)
+	visibility_changed.connect(_refresh_when_visible)
 	_set_document(Definition.new(), "")
 
 
@@ -472,13 +484,39 @@ func _find_profiles_in_dir(dir_path: String, dependency_path: String, matches: A
 	dir.list_dir_end()
 
 
+## Read only the dependency headers. A prefab may reach a graph via an
+## external profile, FSM and/or clip. Binary resources need a full check.
+func _may_reference_dependency(path: String, dependency_path: String, target_uid: String, visited: Dictionary) -> bool:
+	if visited.has(path): return false
+	visited[path] = true
+	for entry in ResourceLoader.get_dependencies(path):
+		var ref := entry.get_slice("::", 0)
+		if ref.begins_with("uid://"):
+			if ref == target_uid: return true
+			var id := ResourceUID.text_to_id(ref)
+			ref = ResourceUID.get_id_path(id) if ResourceUID.has_id(id) else entry.get_slice("::", 2)
+		if ref.is_relative_path(): ref = path.get_base_dir().path_join(ref).simplify_path()
+		if _same_file(ref, dependency_path): return true
+		match ref.get_extension().to_lower():
+			"res": return true
+			"tres":
+				if FileAccess.file_exists(ref) and _may_reference_dependency(ref, dependency_path, target_uid, visited):
+					return true
+	return false
+
+
 func _match_profile_file(path: String, dependency_path: String, matches: Array[Dictionary]) -> void:
 	var ext := path.get_extension().to_lower()
+	if ext == "tscn":
+		if not FileAccess.get_file_as_string(path).contains("entity_profile"): return
+	elif ext == "tres":
+		var file := FileAccess.open(path, FileAccess.READ)
+		if file == null or not file.get_line().contains('script_class="PXEntityProfile"'): return
+	if ext in ["tscn", "tres"]:
+		var uid := ResourceLoader.get_resource_uid(dependency_path) if FileAccess.file_exists(dependency_path) else ResourceUID.INVALID_ID
+		var target_uid := ResourceUID.id_to_text(uid) if uid != ResourceUID.INVALID_ID else ""
+		if not _may_reference_dependency(path, dependency_path, target_uid, {}): return
 	if ext in ["tscn", "scn"]:
-		if ext == "tscn":
-			var text := FileAccess.get_file_as_string(path)
-			if not text.contains("entity_profile"):
-				return
 		var scene := ResourceLoader.load(path, "PackedScene") as PackedScene
 		if scene == null: return
 		for entry in PrefabBinding.packed_profiles(scene):
@@ -490,8 +528,6 @@ func _match_profile_file(path: String, dependency_path: String, matches: Array[D
 					"node_path": entry.get("node_path", NodePath(".")),
 				})
 	elif ext == "tres":
-		var file := FileAccess.open(path, FileAccess.READ)
-		if file == null or not file.get_line().contains('script_class="PXEntityProfile"'): return
 		var profile := load(path) as Profile
 		if profile != null and _profile_references_dependency(profile, dependency_path):
 			matches.append({
@@ -517,6 +553,14 @@ func _profile_references_dependency(profile: Resource, dependency_path: String) 
 					if not graph_path.is_empty() and _same_file(graph_path, dependency_path):
 						return true
 	return false
+
+
+func _new_resource_dialog(filter_text: String, mode: EditorFileDialog.FileMode = EditorFileDialog.FILE_MODE_OPEN_FILE) -> EditorFileDialog:
+	var dialog := EditorFileDialog.new()
+	dialog.access = EditorFileDialog.ACCESS_RESOURCES
+	dialog.file_mode = mode
+	dialog.filters = PackedStringArray([filter_text])
+	return dialog
 
 
 func _choose_entity_profile(graph_context: Resource = null) -> void:
@@ -584,14 +628,16 @@ func set_entity_profile(profile: Resource) -> void:
 
 func _set_entity_document(profile: Resource, path: String = "") -> void:
 	prefab_binding = null
-	_set_document(profile.fsm if profile.fsm != null else Definition.new(), "", false)
+	# Reset the UI without cloning the complete FSM twice. Its canonical
+	# draft comes from the profile copy immediately below.
+	_set_document(Definition.new(), "", false)
 	profile_path = path if not path.is_empty() else profile.resource_path
 	var copy := _copy_for_editor(profile, profile_path)
 	entity_profile = copy.draft
 	definition = entity_profile.fsm if entity_profile.fsm != null else Definition.new()
 	_external_paths = copy.external
 	document_path = _external_paths.get(definition, "")
-	_saved_signature = Signature.signature(entity_profile)
+	if not is_instance_valid(document_host): _saved_signature = Signature.signature(entity_profile)
 	_close_config_drawer(false)
 	refresh()
 	_inspect(entity_profile, null, false)
@@ -647,6 +693,9 @@ func _set_standalone_graph(resource: Resource, path: String) -> void:
 			prefab_binding = binding
 			profile_path = "" if prefab_binding != null else bound_profile.resource_path
 			_external_paths = profile_copy.external
+	_editing_standalone = true
+	# A workspace owns the visible BlueprintView and its undo/save baseline.
+	if is_instance_valid(document_host): return
 	_standalone_saved = Signature.signature(_standalone_graph)
 	show_role_workspace()
 	_inspect(_standalone_graph, null, false)
@@ -881,40 +930,8 @@ func ensure_workspace() -> void:
 	_blueprint_menu.add_item("引用已有蓝图", 1)
 	_blueprint_menu.id_pressed.connect(func(id: int) -> void:
 		if id == 0: _request_action_blueprint_file("新建动作蓝图", "新蓝图")
-		else:
-			_prepare_action_dialog(_blueprint_load)
-			_blueprint_load.popup_centered_ratio(0.6))
+		else: _request_existing_action_blueprint())
 	add_child(_blueprint_menu)
-	if Engine.is_editor_hint():
-		_blueprint_load = EditorFileDialog.new()
-		_blueprint_load.access = EditorFileDialog.ACCESS_RESOURCES
-		_blueprint_load.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
-		_blueprint_load.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
-		_blueprint_load.file_selected.connect(func(path: String) -> void:
-			var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
-			if resource is BlueprintGraph: _finish_blueprint_interval(resource)
-			else: _status.text = "请选择蓝图资源")
-		_blueprint_load.canceled.connect(func() -> void: _blueprint_target.clear())
-		add_child(_blueprint_load)
-		_blueprint_save = EditorFileDialog.new()
-		_blueprint_save.access = EditorFileDialog.ACCESS_RESOURCES
-		_blueprint_save.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
-		_blueprint_save.mode_overrides_title = false
-		_blueprint_save.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
-		_blueprint_save.file_selected.connect(_action_blueprint_file_selected)
-		_blueprint_save.canceled.connect(func() -> void:
-			_blueprint_target.clear()
-			_blueprint_extraction.clear())
-		add_child(_blueprint_save)
-		_role_load = EditorFileDialog.new()
-		_role_load.access = EditorFileDialog.ACCESS_RESOURCES
-		_role_load.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
-		_role_load.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
-		_role_load.file_selected.connect(func(path: String) -> void:
-			var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
-			if resource is BlueprintGraph: _bind_object_blueprint(resource)
-			else: _status.text = "请选择蓝图资源")
-		add_child(_role_load)
 
 
 func park_blackboard() -> void:
@@ -1055,7 +1072,28 @@ func _finish_blueprint_interval(resource: BlueprintGraph) -> void:
 	_add_blueprint_interval(resource, row, target.frame)
 
 
+func _request_existing_action_blueprint() -> void:
+	if not Engine.is_editor_hint(): return
+	if not is_instance_valid(_blueprint_load):
+		_blueprint_load = _new_resource_dialog("*.tres ; Blueprint Graph")
+		_blueprint_load.file_selected.connect(func(path: String) -> void:
+			var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+			if resource is BlueprintGraph: _finish_blueprint_interval(resource)
+			else: _status.text = "请选择蓝图资源")
+		_blueprint_load.canceled.connect(func() -> void: _blueprint_target.clear())
+	_prepare_action_dialog(_blueprint_load)
+	_blueprint_load.popup_centered_ratio(0.6)
+
+
 func _request_action_blueprint_file(title: String, graph_name: String) -> void:
+	if not Engine.is_editor_hint(): return
+	if not is_instance_valid(_blueprint_save):
+		_blueprint_save = _new_resource_dialog("*.tres ; Blueprint Graph", EditorFileDialog.FILE_MODE_SAVE_FILE)
+		_blueprint_save.mode_overrides_title = false
+		_blueprint_save.file_selected.connect(_action_blueprint_file_selected)
+		_blueprint_save.canceled.connect(func() -> void:
+			_blueprint_target.clear()
+			_blueprint_extraction.clear())
 	_prepare_action_dialog(_blueprint_save)
 	_blueprint_save.title = title
 	_blueprint_save.current_file = "%s.tres" % (graph_name if not graph_name.is_empty() else "新蓝图").validate_filename()
@@ -1242,7 +1280,7 @@ func _set_document(resource: Definition, path: String, resolve_context: bool = t
 	_selected_transition = null
 	_clip = null
 	dirty = false
-	_saved_signature = Signature.signature(document_root())
+	_saved_signature = "" if is_instance_valid(document_host) else Signature.signature(document_root())
 	_reset_graph_view = true
 	_close_config_drawer(false)
 	refresh()
@@ -1250,16 +1288,27 @@ func _set_document(resource: Definition, path: String, resolve_context: bool = t
 	if _top_role_mode: show_role_workspace()
 
 
+func _refresh_when_visible() -> void:
+	if _refresh_on_show and is_visible_in_tree():
+		refresh()
+
+
 func refresh() -> void:
+	_refresh_on_show = false
 	if entity_profile != null and entity_profile.fsm != null:
 		definition = entity_profile.fsm
 		document_path = _external_paths.get(definition, definition.resource_path)
 	if is_instance_valid(_profile_label):
 		_profile_label.text = ("● 实体: " + entity_profile.display_name) if entity_profile != null else "未绑定对象配置"
 	if _editing_standalone:
-		refresh_standalone()
+		if not is_instance_valid(document_host): refresh_standalone()
 		return
 	if not is_instance_valid(graph): return
+	if is_instance_valid(document_host) and not is_visible_in_tree():
+		_refresh_on_show = true
+		# Other tabs may still be showing a timeline or blend editor.
+		if is_action_window_open() or _blend_state != null: _refresh_related_views()
+		return
 	ensure_graph_interaction()
 	graph.minimap_enabled = false
 	graph.clear_transitions()
@@ -1359,6 +1408,10 @@ func refresh() -> void:
 			_selected_transition = null
 			_close_config_drawer(false)
 	_sync_transition_dialog_actions()
+	_refresh_related_views()
+
+
+func _refresh_related_views() -> void:
 	if _selected_state != null and not definition.states.has(_selected_state):
 		_selected_state = null
 		_close_config_drawer(false)
@@ -2304,10 +2357,10 @@ func _changed() -> void:
 	if is_instance_valid(_action_page): _action_page.clear_save_status()
 	if _editing_standalone and not _standalone_owned:
 		_standalone_dirty = bool(dirty_provider.call()) if dirty_provider.is_valid() else Signature.signature(_standalone_graph) != _standalone_saved
-		call_deferred("refresh_standalone")
+		if not is_instance_valid(document_host): call_deferred("refresh_standalone")
 		document_changed.emit()
 		return
-	if _saved_signature.is_empty() and ResourceLoader.exists(document_file()):
+	if not dirty_provider.is_valid() and _saved_signature.is_empty() and ResourceLoader.exists(document_file()):
 		_saved_signature = Signature.signature(ResourceLoader.load(document_file(), "", ResourceLoader.CACHE_MODE_IGNORE))
 	dirty = bool(dirty_provider.call()) if dirty_provider.is_valid() else Signature.signature(document_root()) != _saved_signature
 	definition.emit_changed()

@@ -12,6 +12,7 @@ const DockDragController = preload("res://addons/ability_editor/editor/dock/dock
 const LAYOUT_SCHEMA_VERSION := 1
 const LAYOUT_FILENAME := "projectx_dock_layout.json"
 const MAIN_WINDOW_ID := "main"
+const ROLE_DOCUMENT := "document"
 const META_KEY := &"projectx_dock_manager"
 const GROUP_NAME := &"projectx_dock_manager"
 const UNSET_SCREEN_POS := Vector2i(-2147483648, -2147483648)
@@ -294,6 +295,7 @@ func unregister_external_panel(tab_id: String) -> void:
 func _place_new_tab(tab: DockTab, config: Dictionary) -> DockHostWindow:
 	var ignore_saved := bool(config.get("ignore_saved_layout", false))
 	if not ignore_saved and not tab.layout_role.is_empty():
+		repair_document_placement(tab.layout_role)
 		var restored_win := _try_place_from_saved_role(tab, config)
 		if is_instance_valid(restored_win):
 			return restored_win
@@ -763,6 +765,24 @@ func set_role_placement(layout_role: String, placement: Dictionary) -> void:
 	_schedule_layout_save()
 
 
+## The workspace calls this before choosing a default split so it can also
+## remount the blackboard when recovering an old floating document layout.
+func repair_document_placement(layout_role: String) -> bool:
+	return layout_role == ROLE_DOCUMENT and _discard_floating_document(_role_placements)
+
+
+func _discard_floating_document(placements: Dictionary) -> bool:
+	var placement = placements.get(ROLE_DOCUMENT, {})
+	if not (placement is Dictionary):
+		return placements.erase(ROLE_DOCUMENT)
+	var window_id := String(placement.get("window_id", ""))
+	if String(placement.get("mode", "")) == "standalone" \
+			or (not window_id.is_empty() and window_id != MAIN_WINDOW_ID) \
+			or not bool(placement.get("is_main_window", true)):
+		return placements.erase(ROLE_DOCUMENT)
+	return false
+
+
 func has_saved_docked_placement(layout_role: String) -> bool:
 	if not _role_placements.has(layout_role):
 		return false
@@ -797,19 +817,19 @@ func save_layout() -> bool:
 		if not is_instance_valid(win):
 			continue
 		var host := win as DockHostWindow
-		var geom := host.get_window_geometry()
-		windows_out[wid] = {
+		windows_out[wid] = host.get_window_geometry().merged({
 			"window_id": wid,
 			"is_main": host.is_main_window,
-			"rect": geom["rect"],
-			"maximized": geom["maximized"],
-			"pinned": geom["pinned"],
 			"tree": host.dock_tree.serialize(),
-		}
+		})
+	# A timer may save before the first document opens. Keep the in-memory
+	# placement until the workspace has had a chance to recover the sidebar.
+	var placements := _role_placements.duplicate(true)
+	_discard_floating_document(placements)
 	var payload := {
 		"version": LAYOUT_SCHEMA_VERSION,
 		"windows": windows_out,
-		"role_placements": _role_placements.duplicate(true),
+		"role_placements": placements,
 	}
 	_saved_layout = payload
 
@@ -929,6 +949,9 @@ func _record_role_placements_for_window(win: DockHostWindow) -> void:
 
 func _record_role_placement_for_tab(tab: DockTab, win: DockHostWindow) -> void:
 	if tab == null or tab.layout_role.is_empty() or not is_instance_valid(win):
+		return
+	# Tearing off one or several documents must not replace the main dock.
+	if tab.layout_role == ROLE_DOCUMENT and not win.is_main_window:
 		return
 	if not win.is_main_window and win.dock_tree.get_tab_count() <= 1:
 		_role_placements[tab.layout_role] = {

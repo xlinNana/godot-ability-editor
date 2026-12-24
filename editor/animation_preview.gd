@@ -112,7 +112,23 @@ func configure_stage(scene: PackedScene, enable_root_motion_toggle: bool = false
 
 
 func _ready() -> void:
-	_ensure_scene()
+	if not visibility_changed.is_connected(_on_visibility_changed):
+		visibility_changed.connect(_on_visibility_changed)
+	_on_visibility_changed()
+
+
+func _on_visibility_changed() -> void:
+	# The action page also exists on blueprint-only hosts. Keep its 3D world
+	# unallocated until first shown or explicitly used by set_clip/ensure_rig_for_clip.
+	if is_visible_in_tree():
+		_sync_scene()
+	else:
+		release_camera()
+
+
+func _sync_scene() -> void:
+	if _ensure_scene() and clip != null:
+		set_clip(clip, blend_space, preview_parameters)
 
 
 func _notification(what: int) -> void:
@@ -854,11 +870,8 @@ func bound_animation_seconds() -> float:
 
 
 func _process(delta: float) -> void:
-	var rebuilt := _ensure_scene()
-	if rebuilt and clip != null: set_clip(clip, blend_space, preview_parameters)
-	if not is_visible_in_tree():
-		release_camera()
-		return
+	if not is_visible_in_tree(): return
+	_sync_scene()
 	if clip != null and is_instance_valid(rig):
 		_update_behavior_overlays()
 	if not playing or clip == null or not is_instance_valid(rig): return

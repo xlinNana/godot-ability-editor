@@ -30,7 +30,7 @@ const TAB_ENTITY_MONITOR := "tool:entity_monitor"
 const TAB_INPUT_MAP := "tool:input_map"
 const TAB_ANIMATION_BLEND := "tool:animation_blend"
 
-const ROLE_DOCUMENT := "document"
+const ROLE_DOCUMENT := DockManager.ROLE_DOCUMENT
 const ROLE_BLACKBOARD := "blackboard"
 const ROLE_ACTION_TIMELINE := "action_timeline"
 const ROLE_BLEND_SPACE := "blend_space"
@@ -44,6 +44,8 @@ signal input_map_changed
 
 var undo_manager: EditorUndoRedoManager
 var dock_manager: DockManager
+## Optional override set before entering the tree. Includes deferred and exit saves.
+var layout_file_path: String = ""
 var document_window: Window
 var property_panel: Control
 var _property_drawer: Control
@@ -197,6 +199,7 @@ func _ready() -> void:
 	add_child(_tool_parking)
 
 	dock_manager = DockManager.new()
+	dock_manager.layout_file_path = layout_file_path
 	dock_manager.default_layout_callback = _apply_default_layout
 	dock_manager.default_shortcut_handler = _handle_workspace_shortcut
 	add_child(dock_manager)
@@ -206,9 +209,10 @@ func _ready() -> void:
 	dock_manager.layout_changed.connect(_sync_titlebar_actions)
 	if Engine.is_editor_hint():
 		var fs := EditorInterface.get_resource_filesystem()
-		if fs != null:
+		if fs != null and fs.has_signal(&"filesystem_changed"):
 			fs.filesystem_changed.connect(_queue_external_sync)
-			fs.resources_reloaded.connect(_queue_external_sync.unbind(1))
+		if fs != null and fs.has_signal(&"resources_reload"):
+			fs.resources_reload.connect(_queue_external_sync.unbind(1))
 
 	document_window = _make_window()
 	_setup_main_window_actions()
@@ -1272,8 +1276,8 @@ func _register_fsm_editor(editor: Control) -> Control:
 		"baseline": store.file_signature(root), "saved_copy": Copy.clone(root).draft}
 	_attach_owner(editor)
 	_add_document(key)
-	editor.refresh()
-	_refresh_all()
+	# Showing the previously hidden owner already refreshed its state graph.
+	_refresh_all(editor)
 	return editor
 
 
@@ -1344,7 +1348,8 @@ func open_graph(resource: Resource, path: String = "", preferred_owner: Control 
 	_add_document(key)
 	if not _runtime_snapshots.is_empty():
 		view.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
-	_refresh_all()
+	# Mounting the tab already built this view in BlueprintView._ready().
+	_refresh_all(view)
 	editor._inspect(draft, draft, false)
 	return view
 
@@ -1385,6 +1390,12 @@ func _add_document(key: String) -> void:
 	}
 	# On first document open (before any saved layout places "document"), split left of Blackboard.
 	var main_win := dock_manager.get_main_window()
+	var repaired := dock_manager.repair_document_placement(ROLE_DOCUMENT)
+	if repaired and is_instance_valid(main_win) and main_win.dock_tree.find_group_by_role(ROLE_DOCUMENT) == null:
+		if not dock_manager.has_tab(TAB_BLACKBOARD):
+			open_blackboard_panel(false, false)
+		if dock_manager.get_window_for_tab(TAB_BLACKBOARD) != main_win:
+			dock_manager.dock_tab(TAB_BLACKBOARD, DockManager.MAIN_WINDOW_ID)
 	if is_instance_valid(main_win) and main_win.dock_tree.find_group_by_role(ROLE_DOCUMENT) == null and not dock_manager.has_saved_docked_placement(ROLE_DOCUMENT):
 		if main_win.dock_tree.find_group_by_role(ROLE_BLACKBOARD) != null:
 			config["target_role"] = ROLE_BLACKBOARD
@@ -1397,9 +1408,9 @@ func _add_document(key: String) -> void:
 func _new_owner() -> Control:
 	var editor := FsmEditor.new()
 	editor.undo_manager = undo_manager
-	add_child(editor)
 	editor.document_host = self
 	editor.hide()
+	add_child(editor)
 	owners.append(editor)
 	return editor
 
@@ -2403,6 +2414,8 @@ func _history_committed(resource: Resource, context: Resource, editor: Control) 
 
 func editor_is_dirty(editor: Control) -> bool:
 	var root: Resource = editor._standalone_graph if editor._editing_standalone and not editor._standalone_owned else editor.document_root()
+	if editor._editing_standalone and editor.shared_schema() != null and store.is_dirty(editor.shared_schema()):
+		return true
 	if not store.dirty_dependencies(root).is_empty(): return true
 	if not store.path_for(root).is_empty(): return store.is_dirty(root)
 	for record in records.values():
@@ -2449,18 +2462,23 @@ func _editor_saved(path: String, editor: Control) -> void:
 		_push_editor_live_draft(editor, false)
 
 
-func _refresh_all() -> void:
+func _refresh_all(initialized_view: Control = null) -> void:
 	if _syncing: return
 	_syncing = true
 	for editor in owners:
 		if not is_instance_valid(editor): continue
-		if editor._editing_standalone: editor._standalone_dirty = editor_is_dirty(editor)
-		else: editor.dirty = editor_is_dirty(editor)
-		editor.refresh()
+		if editor._editing_standalone:
+			editor._standalone_dirty = editor_is_dirty(editor)
+		else:
+			var dirty := editor_is_dirty(editor)
+			var refresh_needed: bool = editor != initialized_view or editor.dirty != dirty
+			editor.dirty = dirty
+			if refresh_needed: editor.refresh()
 	for key in records:
 		var record: Dictionary = records[key]
 		if record.kind == "blueprint":
-			record.view.refresh_view()
+			if record.view != initialized_view:
+				record.view.refresh_view()
 			_remember_schema(record)
 		if is_instance_valid(dock_manager) and dock_manager.has_tab(key):
 			dock_manager.set_tab_title(key, _clean_label(record))
@@ -2935,7 +2953,7 @@ func _load_embedded_blueprint_from_disk(record: Dictionary) -> Resource:
 		var scene_path: String = owner.prefab_binding.scene_path
 		if not scene_path.is_empty() and FileAccess.file_exists(scene_path):
 			_refresh_disk_file_cache(scene_path)
-			var disk_scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+			var disk_scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
 			disk_profile = PrefabBinding.packed_profile(disk_scene, owner.prefab_binding.node_path) if disk_scene != null else null
 	elif not owner.profile_path.is_empty() and FileAccess.file_exists(owner.profile_path):
 		_refresh_disk_file_cache(owner.profile_path)

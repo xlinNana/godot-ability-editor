@@ -18,6 +18,11 @@ var _pending_disk_visual_refresh: bool = false
 var _source_external_paths: Dictionary = {}
 var _visual_baseline: String = ""
 var _non_visual_baseline: String = ""
+# Keep the scene and its imported dependencies alive for this binding only.
+# Its embedded resources are private. Callers receive isolated copies.
+var _disk_scene: PackedScene
+var _disk_scene_path: String = ""
+var _disk_scene_hash: String = ""
 
 static func profile_of(node: Node) -> Resource:
 	return node.get_entity_profile() if is_instance_valid(node) and node.has_method("get_entity_profile") else null
@@ -89,8 +94,7 @@ func bind_live(node: Node, path: String = "") -> bool:
 	_pending_disk_visual_refresh = false
 	_disk_profile_baseline = baseline
 	if not scene_path.is_empty() and FileAccess.file_exists(scene_path):
-		var disk_scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
-		var disk_profile := packed_profile(disk_scene, node_path) if disk_scene != null else null
+		var disk_profile := _read_disk_profile(scene_path, _file_baseline)
 		if disk_profile is Profile:
 			_disk_profile_baseline = signature(disk_profile)
 	return true
@@ -114,8 +118,8 @@ func bind_file(path: String, target_path: NodePath = NodePath("")) -> Resource:
 		if not bind_live(node, path): return null
 		return profile_of(node)
 	var disk_hash := file_hash()
-	var scene := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
-	if scene == null or disk_hash.is_empty() or file_hash() != disk_hash:
+	var scene := _cached_disk_scene(path, disk_hash)
+	if scene == null:
 		_fail("无法加载对象预制体场景：" + path)
 		return null
 	var profile: Resource = null
@@ -136,6 +140,7 @@ func bind_file(path: String, target_path: NodePath = NodePath("")) -> Resource:
 		if not profile is Profile:
 			_fail("场景目标未保存对象配置。请打开该场景并选择对象预制体节点。")
 			return null
+	profile = profile.duplicate_deep(Resource.DEEP_DUPLICATE_INTERNAL)
 	_remember_source_paths(profile)
 	baseline = _source_signature(profile)
 	_remember_animation_baselines(profile)
@@ -279,11 +284,26 @@ func accept_clean_source(source: Resource, disk_synced: bool = true) -> void:
 	_accept_disk_version(current_hash, baseline)
 
 
-func _read_disk_profile(path: String, expected_hash: String) -> Resource:
+static func _load_disk_scene(path: String, expected_hash: String) -> PackedScene:
 	if expected_hash.is_empty(): return null
-	var scene := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+	# Read the scene and its subresources afresh. DocumentStore separately
+	# verifies external files, so imported models can use Godot's cache.
+	var scene := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
 	if scene == null or Copy.disk_hash(path) != expected_hash: return null
-	return packed_profile(scene, node_path)
+	return scene
+
+
+func _cached_disk_scene(path: String, disk_hash: String) -> PackedScene:
+	if _disk_scene == null or path != _disk_scene_path or disk_hash != _disk_scene_hash:
+		_disk_scene = _load_disk_scene(path, disk_hash)
+		_disk_scene_path = path
+		_disk_scene_hash = disk_hash
+	return _disk_scene
+
+
+func _read_disk_profile(path: String, expected_hash: String) -> Resource:
+	# Save verification must re-read even when a write produced identical bytes.
+	return packed_profile(_load_disk_scene(path, expected_hash), node_path)
 
 
 func _accept_disk_version(disk_hash: String, profile_signature: String) -> void:
@@ -346,8 +366,8 @@ func source_profile() -> Resource:
 		return profile_of(root.get_node_or_null(node_path))
 	if scene_path.is_empty():
 		return profile_of(source_node.get_ref()) if source_node != null else null
-	var scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
-	return packed_profile(scene, node_path) if scene != null else null
+	var profile := packed_profile(_cached_disk_scene(scene_path, file_hash()), node_path)
+	return profile.duplicate_deep(Resource.DEEP_DUPLICATE_INTERNAL) if profile != null else null
 
 func note_scene_saved() -> void:
 	# Another document in this workspace may own a different prefab node in
@@ -453,11 +473,14 @@ func save(profile: Resource, destination: String = "", external: Dictionary = {}
 	else:
 		if _is_scene_open():
 			return _fail("预制体场景「%s」仍在编辑器中打开，请切回该场景后保存，以保留其未保存改动。" % scene_path.get_file())
-		var scene := ResourceLoader.load(scene_path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+		var scene := _load_disk_scene(scene_path, before)
 		if scene == null: return _fail("源预制体场景不存在。")
 		var current := packed_profile(scene, node_path)
 		if current == null or _source_signature(current) != baseline:
 			return _fail("源预制体配置已改变，请重新打开；继承实例请在所属场景中保存。")
+		if not current.resource_path.is_empty() and not current.resource_path.contains("::"):
+			# Shallow loads share external resources with the editor cache.
+			return _fail("预制体配置为外置资源，请在其所属文件中保存：" + current.resource_path)
 		# SceneState properties retain their Resource references. Editing the
 		# embedded data and saving PackedScene preserves every unrelated node.
 		for property in applied.get_property_list():
