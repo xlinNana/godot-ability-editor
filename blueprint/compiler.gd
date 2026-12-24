@@ -24,6 +24,7 @@ var errors: PackedStringArray = []
 static func category(node_type: String) -> String:
 	if node_type == "entry" or node_type in LISTENERS: return "event"
 	if node_type in CONTROL: return "control"
+	if node_type in ["read", "write", "variable", "set_variable", "argument", "constant"]: return "variable"
 	if node_type in PURE: return "data"
 	return "business"
 

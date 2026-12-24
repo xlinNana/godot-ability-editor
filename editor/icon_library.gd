@@ -11,6 +11,7 @@ const _SVGS := {
 	&"entry_flag": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 14.5V2" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/><path d="M4 2.5h8l-2 3 2 3H4" fill="#ffffff" fill-opacity="0.35" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 	&"bp_event": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M9 1 3 9h4l-1 6 6-8H8z" fill="#ffffff"/></svg>',
 	&"bp_control": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 2v5c0 2 2 3 4 3h4M4 7v7M10 7l2 3-2 3" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+	&"bp_variable": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4.5 2H2v12h2.5M11.5 2H14v12h-2.5M6 5.5l4 5M10 5.5l-4 5" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 	&"bp_data": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="2" fill="none" stroke="#ffffff" stroke-width="1.8"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4" fill="none" stroke="#ffffff" stroke-width="1.8"/></svg>',
 	&"bp_business": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="8" r="2.5" fill="none" stroke="#ffffff" stroke-width="1.8"/></svg>',
 	&"track_state": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.5 2.5 4v4c0 3.8 2.5 5.8 5.5 6.8 3-1 5.5-3 5.5-6.8V4z" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/></svg>',
@@ -53,6 +54,7 @@ static func icon_name_for_category(category: String) -> StringName:
 		"conduit": return &"conduit"
 		"event": return &"bp_event"
 		"control": return &"bp_control"
+		"variable": return &"bp_variable"
 		"data": return &"bp_data"
 		"business": return &"bp_business"
 	return &"bp_data"

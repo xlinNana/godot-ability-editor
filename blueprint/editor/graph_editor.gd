@@ -8,9 +8,13 @@ const Registry = preload("res://addons/ability_editor/blueprint/registry.gd")
 const WorkspaceTheme = preload("res://addons/ability_editor/editor/timeline_theme.gd")
 const IconLibrary = preload("res://addons/ability_editor/editor/icon_library.gd")
 const ConfigDrawer = preload("res://addons/ability_editor/editor/config_drawer.gd")
+const NodePicker = preload("res://addons/ability_editor/blueprint/editor/node_picker.gd")
 const InputMapping = preload("res://addons/ability_editor/runtime/input_map.gd")
 const TagBridge = preload("res://addons/ability_editor/editor/tag_bridge.gd")
 const LISTENER_KINDS = ["listen_input", "listen_tag", "listen_custom_event"]
+const ENTRY_LABELS := {
+	"enter": "进入 · enter", "exit": "退出 · exit", "physics": "物理帧 · physics", "frame": "渲染帧 · frame",
+}
 const KINDS = [
 	"entry", "listen_input", "listen_tag", "listen_custom_event", "constant", "read", "write",
 	"variable", "set_variable", "argument", "add", "less", "equal", "branch", "call", "emit",
@@ -19,20 +23,13 @@ const KINDS = [
 	"sequence", "switch", "do_once", "flip_flop", "gate", "cooldown", "delay", "log",
 ]
 const NAMES = [
-	"事件入口", "监听按键输入", "监听 Tag 变化", "监听自定义事件", "常量", "读取黑板", "写入黑板",
-	"读取私有变量", "写入私有变量", "事件参数", "加法", "小于", "相等", "条件分支", "业务调用", "发送事件",
+	"事件入口", "监听按键输入", "监听 Tag 变化", "监听动作事件", "常量", "读取黑板", "写入黑板",
+	"读取私有变量", "写入私有变量", "读取事件参数", "加法", "小于", "相等", "条件分支", "调用自定义能力", "发送蓝图事件",
 	"减法", "乘法", "除法", "取余", "一元运算", "最小值 / 最大值", "范围限制", "线性插值", "范围随机数",
 	"小于等于", "大于", "大于等于", "不相等", "逻辑与", "逻辑或", "逻辑非", "条件选择",
 	"顺序执行", "多路分支", "仅执行一次", "交替执行", "门控", "冷却", "延迟", "输出日志",
 ]
-const MENU_GROUPS := {
-	"事件与监听": ["entry", "listen_input", "listen_tag", "listen_custom_event", "argument", "emit"],
-	"流程控制": Compiler.CONTROL,
-	"黑板与变量": ["constant", "read", "write", "variable", "set_variable"],
-	"数学运算": Compiler.ARITHMETIC + ["math_unary", "math_minmax", "clamp", "lerp", "random_range"],
-	"比较与逻辑": Compiler.COMPARISONS + ["logic_and", "logic_or", "logic_not", "select"],
-	"业务与调试": ["call", "log"],
-}
+const LOGIC_LABELS := {"logic_and": "逻辑与 (&&)", "logic_or": "逻辑或 (||)"}
 const ARITHMETIC_LABELS := {"add": "加法 (+)", "sub": "减法 (-)", "mul": "乘法 (*)", "div": "除法 (/)", "mod": "取余 (%)"}
 const UNARY_LABELS := {"abs": "绝对值", "neg": "取反", "floor": "向下取整", "ceil": "向上取整", "round": "四舍五入", "sqrt": "平方根"}
 const MINMAX_LABELS := {"min": "最小值", "max": "最大值"}
@@ -106,10 +103,11 @@ const ACTION_LABELS := {
 }
 const ACTION_PORT_HINTS := {}
 const CATEGORY_LABELS := {
-	"event": "事件节点",
-	"control": "控制节点",
-	"data": "数据节点",
-	"business": "业务节点",
+	"event": "事件与触发",
+	"control": "流程控制",
+	"variable": "变量与数据",
+	"data": "运算与判断",
+	"business": "动作与调试",
 }
 const COMPARE_OP_OPTIONS := [
 	{"type": "less", "label": "小于 (<)"},
@@ -259,6 +257,8 @@ var _key_label: Label
 var _key_hint: Label
 var _blackboard_key_select: OptionButton
 var _blackboard_key_warning: Label
+var _declaration_select: OptionButton
+var _declaration_warning: Label
 var _type_section: VBoxContainer
 var _type_sep: HSeparator
 var _type_label: Label
@@ -267,6 +267,7 @@ var _compare_op_section: VBoxContainer
 var _compare_op_sep: HSeparator
 var _compare_op_select: OptionButton
 var _arithmetic_op_select: OptionButton
+var _logic_op_select: OptionButton
 var _unary_op_select: OptionButton
 var _minmax_op_select: OptionButton
 var _sequence_count: SpinBox
@@ -319,9 +320,11 @@ var _status_hint: Label
 var _ports: Dictionary = {}
 var _back_button: Button
 var _node_menu: PopupMenu
-var _creation_menus: Dictionary = {}
+var _node_picker: NodePicker
 var _spawn_position: Vector2 = Vector2.INF
-var _menu_position: Vector2
+var _menu_graph_position: Vector2
+var _picker_scroll: Vector2
+var _picker_zoom: float
 var _field_drop_menu: PopupMenu
 var _field_drop_data: Dictionary = {}
 var _field_drop_position: Vector2
@@ -416,7 +419,8 @@ func _ready() -> void:
 	canvas.connection_drag_started.connect(_on_connection_drag_started)
 	canvas.connection_drag_ended.connect(_on_connection_drag_ended)
 	canvas.gui_input.connect(_on_canvas_gui_input)
-	canvas.scroll_offset_changed.connect(func(_offset: Vector2) -> void:
+	canvas.scroll_offset_changed.connect(func(offset: Vector2) -> void:
+		_close_picker_if_view_changed(offset)
 		if not _drag_info.is_empty() and is_instance_valid(_debug_layer):
 			_debug_layer.queue_redraw())
 	canvas.set_drag_forwarding(Callable(), _can_drop_blackboard_field, _drop_blackboard_field)
@@ -443,21 +447,28 @@ func _ready() -> void:
 
 	_build_node_config_form()
 
+	_node_picker = NodePicker.new()
+	_canvas_stack.add_child(_node_picker)
+	canvas.resized.connect(_node_picker.update_placement)
+	_canvas_stack.resized.connect(func() -> void:
+		# GraphEdit may clamp its scroll range during layout and report it later.
+		if _node_picker.visible: _picker_scroll = canvas.scroll_offset)
+	var labels := {}
+	for kind in KINDS:
+		labels[kind] = _kind_label(kind)
+	_node_picker.setup(CATEGORY_LABELS, labels, ENTRY_LABELS, ACTION_LABELS)
+	_node_picker.node_chosen.connect(func(kind: String, preset: Dictionary) -> void:
+		_create_menu_node(KINDS.find(kind), preset))
+	_node_picker.graph_settings_requested.connect(_open_graph_settings)
 	_node_menu = PopupMenu.new()
 	add_child(_node_menu)
-	for category in MENU_GROUPS:
-		var submenu := PopupMenu.new()
-		_node_menu.add_child(submenu)
-		_creation_menus[category] = submenu
-		for kind in MENU_GROUPS[category]:
-			var index := KINDS.find(kind)
-			submenu.add_item(NAMES[index], index)
-		submenu.id_pressed.connect(_create_menu_node)
+	_node_menu.add_item("配置节点", 102)
+	_node_menu.add_item("删除所选节点", 100)
+	_node_menu.add_separator()
+	_node_menu.add_item("图变量与事件配置", 101)
 	_node_menu.id_pressed.connect(func(id: int) -> void:
 		if id == 100: delete_selected()
-		elif id == 101:
-			clear_node_selection()
-			inspect_requested.emit(document)
+		elif id == 101: _open_graph_settings()
 		elif id == 102:
 			var target_id := _menu_target_id
 			if target_id.is_empty():
@@ -481,7 +492,9 @@ func _ready() -> void:
 	_field_drop_menu.add_item("写入黑板", FieldAction.WRITE)
 	_field_drop_menu.id_pressed.connect(_add_blackboard_node)
 	visibility_changed.connect(func() -> void:
-		if not is_visible_in_tree(): _cancel_blackboard_drop())
+		if not is_visible_in_tree():
+			_hide_popups()
+			_cancel_blackboard_drop())
 
 	# Bottom status footer
 	var status_strip := PanelContainer.new()
@@ -565,6 +578,27 @@ func _make_row_label(text: String) -> Label:
 	lbl.custom_minimum_size.x = 76
 	return lbl
 
+func _add_key_select(row: HBoxContainer, control_name: String) -> OptionButton:
+	var option := OptionButton.new()
+	option.name = control_name
+	option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	option.fit_to_longest_item = false
+	option.clip_text = true
+	option.item_selected.connect(func(_index: int) -> void: _apply_config())
+	option.hide()
+	row.add_child(option)
+	return option
+
+func _add_key_warning(control_name: String) -> Label:
+	var warning := Label.new()
+	warning.name = control_name
+	warning.add_theme_font_size_override("font_size", 11)
+	warning.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+	warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	warning.hide()
+	_key_section.add_child(warning)
+	return warning
+
 func _build_node_config_form() -> void:
 	_node_form_parking = Control.new()
 	_node_form_parking.name = "BlueprintNodeFormParking"
@@ -646,28 +680,20 @@ func _build_node_config_form() -> void:
 	key_row.add_child(_key_label)
 	_key = LineEdit.new()
 	_key.name = "NodeKeyInput"
-	_key.placeholder_text = "字段名 / 事件名 / 能力标识"
+	_key.placeholder_text = "参数名 / 能力标识"
 	_key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_key.text_submitted.connect(func(_t: String) -> void: _apply_config())
 	_key.focus_exited.connect(_apply_config)
 	key_row.add_child(_key)
-	_blackboard_key_select = OptionButton.new()
-	_blackboard_key_select.name = "NodeBlackboardFieldSelect"
-	_blackboard_key_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_blackboard_key_select.fit_to_longest_item = false
-	_blackboard_key_select.clip_text = true
-	_blackboard_key_select.item_selected.connect(func(_index: int) -> void: _apply_config())
-	_blackboard_key_select.hide()
-	key_row.add_child(_blackboard_key_select)
+	_blackboard_key_select = _add_key_select(key_row, "NodeBlackboardFieldSelect")
+	_declaration_select = _add_key_select(key_row, "NodeDeclarationSelect")
 	_key_section.add_child(_wrap_drawer_row(key_row))
-	_blackboard_key_warning = Label.new()
-	_blackboard_key_warning.name = "NodeBlackboardFieldWarning"
-	_blackboard_key_warning.add_theme_font_size_override("font_size", 11)
-	_blackboard_key_warning.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
-	_blackboard_key_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_blackboard_key_warning.hide()
-	_key_section.add_child(_blackboard_key_warning)
+	_blackboard_key_warning = _add_key_warning("NodeBlackboardFieldWarning")
+	_declaration_warning = _add_key_warning("NodeDeclarationWarning")
 	_key_hint = Label.new()
+	_key_hint.theme_type_variation = &"TimelineMutedLabel"
+	_key_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_key_hint.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
 	_key_hint.hide()
 	_key_section.add_child(_key_hint)
 	_config_card_rows.add_child(_key_section)
@@ -883,7 +909,7 @@ func _build_node_config_form() -> void:
 	ce_key_row.add_child(_make_row_label("事件关键字"))
 	_custom_event_key = LineEdit.new()
 	_custom_event_key.name = "ListenCustomEventKeyInput"
-	_custom_event_key.placeholder_text = "自定义事件关键字"
+	_custom_event_key.placeholder_text = "Timeline 自定义事件关键字"
 	_custom_event_key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_custom_event_key.tooltip_text = "开放字符串关键字，与 Timeline 自定义事件区间、帧事件及 send_event 匹配"
 	_custom_event_key.text_submitted.connect(func(_t: String) -> void: _apply_config())
@@ -1016,6 +1042,9 @@ func _build_operation_sections() -> void:
 	_arithmetic_op_select = _add_config_option(_add_config_section(Compiler.ARITHMETIC), "运算符", ARITHMETIC_LABELS)
 	_arithmetic_op_select.item_selected.connect(func(index: int) -> void:
 		_change_operator(_arithmetic_op_select.get_item_metadata(index)))
+	_logic_op_select = _add_config_option(_add_config_section(LOGIC_LABELS.keys()), "逻辑运算", LOGIC_LABELS)
+	_logic_op_select.item_selected.connect(func(index: int) -> void:
+		_change_operator(_logic_op_select.get_item_metadata(index)))
 	_unary_op_select = _add_config_option(_add_config_section(["math_unary"]), "运算方式", UNARY_LABELS)
 	_minmax_op_select = _add_config_option(_add_config_section(["math_minmax"]), "取值方式", MINMAX_LABELS)
 	_delay_mode_select = _add_config_option(_add_config_section(["delay"]), "重复触发", DELAY_MODE_LABELS)
@@ -1052,6 +1081,8 @@ func _sync_operation_section(kind: String, config: Dictionary) -> void:
 	_log_tag.editable = kind == "log"
 	if kind in Compiler.ARITHMETIC:
 		_select_option_by_metadata(_arithmetic_op_select, kind)
+	elif kind in LOGIC_LABELS:
+		_select_option_by_metadata(_logic_op_select, kind)
 	match kind:
 		"math_unary": _select_option_by_metadata(_unary_op_select, str(config.get("op", "abs")))
 		"math_minmax": _select_option_by_metadata(_minmax_op_select, str(config.get("op", "min")))
@@ -1194,11 +1225,11 @@ func _restore_reparent_view() -> void:
 		_layout_markers()
 
 func _hide_popups() -> void:
-	for submenu in _creation_menus.values():
-		if is_instance_valid(submenu): submenu.hide()
+	if is_instance_valid(_node_picker): _node_picker.close_picker()
 	if is_instance_valid(_node_menu): _node_menu.hide()
 	if is_instance_valid(_field_drop_menu): _field_drop_menu.hide()
-	for opt: OptionButton in [_type, _palette, _action_preset, _blackboard_key_select, _compare_op_select,
+	for opt: OptionButton in [_type, _palette, _action_preset, _blackboard_key_select, _declaration_select,
+			_compare_op_select, _logic_op_select,
 			_input_action_select, _input_mode_select, _tag_select, _tag_phase_select, _custom_event_timing_select,
 			_arithmetic_op_select, _unary_op_select, _minmax_op_select, _delay_mode_select, _log_level_select]:
 		if is_instance_valid(opt):
@@ -1212,6 +1243,9 @@ func _process(delta: float) -> void:
 	# the live controls rather than a snapshot taken while rebuilding.
 	if not is_visible_in_tree():
 		return
+	# Programmatic GraphEdit view changes don't always emit scroll_offset_changed.
+	if _node_picker.visible:
+		_close_picker_if_view_changed(canvas.scroll_offset)
 	if not _markers.is_empty():
 		_layout_markers()
 	if _debug_trace is Dictionary and not _debug_trace.is_empty() and is_instance_valid(_debug_layer):
@@ -1246,6 +1280,7 @@ func _button(parent: Node, text: String, callback: Callable) -> void:
 
 func set_graph(graph: Resource, board: Resource, context: String = "") -> void:
 	if document != graph or schema != board:
+		_hide_popups()
 		_cancel_blackboard_drop()
 	if document != graph:
 		selected_id = ""
@@ -1409,10 +1444,23 @@ func _node_summary(source: Dictionary) -> String:
 			return "%s · %s" % [key_label, timing_label]
 	return str(config.get("key", config.get("event", config.get("action", config.get("value", "")))))
 
+func _kind_label(kind: String) -> String:
+	if kind in ARITHMETIC_LABELS: return ARITHMETIC_LABELS[kind]
+	if kind in LOGIC_LABELS: return LOGIC_LABELS[kind]
+	if kind == "logic_not": return "逻辑非 (!)"
+	for option in COMPARE_OP_OPTIONS:
+		if option.type == kind: return option.label
+	var index := KINDS.find(kind)
+	return NAMES[index] if index >= 0 else "未知节点"
+
 func _node_title(source: Dictionary) -> String:
-	var kind_index := KINDS.find(String(source.get("type", "")))
+	var kind := String(source.get("type", ""))
+	var label := _kind_label(kind)
+	if kind in LOGIC_LABELS or kind == "logic_not": return label
 	var summary := _node_summary(source)
-	return (NAMES[kind_index] if kind_index >= 0 else "未知节点") + (" · " + summary if not summary.is_empty() else "")
+	if kind == "call" and summary in ACTION_LABELS:
+		label = ACTION_LABELS[summary]
+	return label + (" · " + summary if not summary.is_empty() else "")
 
 func refresh_external_catalogs() -> void:
 	if document == null or not is_instance_valid(canvas):
@@ -1835,6 +1883,9 @@ func close_config_drawer() -> void:
 	_clear_selection_and_close_drawer()
 
 func handle_escape() -> bool:
+	if is_instance_valid(_node_picker) and _node_picker.is_visible_in_tree():
+		_node_picker.close_picker()
+		return true
 	if is_instance_valid(_node_menu) and _node_menu.visible:
 		return false
 	if is_instance_valid(_field_drop_menu) and _field_drop_menu.visible:
@@ -1879,29 +1930,10 @@ func _value_placeholder(value_type: int) -> String:
 		TYPE_VECTOR3: return "x, y, z（如 0, 0, 0）"
 	return "常量值"
 
-func _format_key_hint(node_type: String, _config: Dictionary = {}) -> String:
+func _format_key_hint(node_type: String) -> String:
 	match node_type:
-		"entry":
-			var hint := "保留入口：enter / exit / physics / frame"
-			if document != null and document.events is Dictionary and not document.events.is_empty():
-				var custom := PackedStringArray()
-				for ev in document.events.keys(): custom.append(String(ev))
-				hint += "\n自定义事件：" + ", ".join(custom)
-			return hint
-		"emit":
-			if document != null and document.events is Dictionary and not document.events.is_empty():
-				var custom := PackedStringArray()
-				for ev in document.events.keys(): custom.append(String(ev))
-				return "已声明事件：" + ", ".join(custom)
-			return "请在画布右键「图变量与事件配置」中声明业务事件"
-		"variable", "set_variable":
-			if document != null and document.variables is Dictionary and not document.variables.is_empty():
-				var vars := PackedStringArray()
-				for key in document.variables.keys(): vars.append(String(key))
-				return "图私有变量：" + ", ".join(vars)
-			return "请在画布右键「图变量与事件配置」中声明私有变量"
 		"argument":
-			return "需与可达入口事件的参数签名一致（如 delta / reason）"
+			return "仅在事件入口（entry）下游生效，监听节点和延迟完成后不可用。参数名与类型须匹配入口声明。"
 		"call":
 			var actions := _editor_actions()
 			var builtin_names := PackedStringArray()
@@ -1927,15 +1959,66 @@ func _open_input_map_editor() -> void:
 func _open_tag_manager() -> void:
 	TagBridge.open_manager()
 
-func _is_blackboard_field_available(field: Variant, node_type: String) -> bool:
+func _is_field_available(field: Variant, node_type: String) -> bool:
 	return (field is Dictionary and field.get("type") in Types.SUPPORTED
-		and (node_type != "write" or bool(field.get("writable", true))))
+		and (node_type not in ["write", "set_variable"] or bool(field.get("writable", true))))
+
+func _declaration_choices(node_type: String) -> Dictionary:
+	var choices := {}
+	if node_type in ["entry", "emit"]:
+		if node_type == "entry": choices.merge(ENTRY_LABELS)
+		for event in document.events:
+			if Types.identifier(event) and event not in Compiler.RESERVED and document.events[event] is Dictionary:
+				choices[String(event)] = String(event)
+	else:
+		for key in document.variables:
+			var field: Variant = document.variables[key]
+			if not Types.identifier(key) or not _is_field_available(field, node_type): continue
+			var label: String = Values.LABELS[Types.SUPPORTED.find(field.type)]
+			choices[String(key)] = "%s · %s" % [key, label] + ("" if field.get("writable", true) else " · 只读")
+	return choices
+
+func _populate_declaration_options(node_type: String, current: String) -> void:
+	var choices := _declaration_choices(node_type)
+	var subject := "私有变量" if node_type in ["variable", "set_variable"] else "自定义事件"
+	if node_type == "entry": subject = "入口事件"
+	var option := _declaration_select
+	option.clear()
+	option.disabled = choices.is_empty()
+	var warning := ""
+	if current.is_empty():
+		option.add_item("暂无可用%s" % subject if option.disabled else "请选择%s…" % subject)
+		option.set_item_metadata(0, "")
+		option.set_item_disabled(0, true)
+		if not option.disabled: warning = "请选择一个%s。" % subject
+	for key in choices:
+		option.add_item(choices[key])
+		option.set_item_metadata(option.item_count - 1, key)
+		option.set_item_tooltip(option.item_count - 1, choices[key])
+	if not _select_option_by_metadata(option, current):
+		var caption := "未知%s" % subject
+		var field: Variant = document.variables.get(current)
+		if node_type == "emit" and current in Compiler.RESERVED:
+			caption = "保留事件"
+		elif node_type == "set_variable" and field is Dictionary and not field.get("writable", true):
+			caption = "只读私有变量"
+		warning = "%s「%s」不可用，请重新选择。" % [caption, current]
+		var index := option.item_count
+		option.add_item("%s：%s" % [caption, current])
+		option.set_item_metadata(index, current)
+		option.set_item_disabled(index, true)
+		option.select(index)
+	if option.disabled:
+		warning += "请在「图变量与事件配置」中声明%s。" % ("可写私有变量" if node_type == "set_variable" else subject)
+	_declaration_warning.text = warning
+	_declaration_warning.visible = not warning.is_empty()
+	option.tooltip_text = warning if not warning.is_empty() else option.get_item_tooltip(option.selected)
 
 func _blackboard_field_keys(node_type: String) -> Array[String]:
 	var keys: Array[String] = []
 	if schema == null: return keys
 	for key in schema.ordered_keys():
-		if _is_blackboard_field_available(schema.fields.get(key), node_type):
+		if _is_field_available(schema.fields.get(key), node_type):
 			keys.append(String(key))
 	return keys
 
@@ -2137,10 +2220,11 @@ func _change_operator(next_type: String) -> void:
 	for node in nodes:
 		if node.id != selected_id or node.type == next_type: continue
 		var group := Compiler.COMPARISONS if node.type in Compiler.COMPARISONS else Compiler.ARITHMETIC
+		if node.type in LOGIC_LABELS: group = LOGIC_LABELS.keys()
 		if node.type not in group or next_type not in group: return
 		node.type = next_type
 		var cfg: Dictionary = node.get("config", {})
-		if cfg.get("value_type") not in _allowed_types(next_type, cfg):
+		if _has_value_type(next_type) and cfg.get("value_type") not in _allowed_types(next_type, cfg):
 			cfg["value_type"] = TYPE_INT
 			node["config"] = cfg
 		_commit(nodes, "修改运算符")
@@ -2156,6 +2240,9 @@ func _update_drawer_validation_footer(override_error: String = "") -> void:
 	if not is_instance_valid(_form_valid_dot) or not is_instance_valid(_form_valid_label):
 		return
 	var err_msg := override_error
+	# Compilation can stop on a graph-level error before reaching this node.
+	if err_msg.is_empty() and _declaration_warning.visible:
+		err_msg = _declaration_warning.text
 	if err_msg.is_empty() and document != null and not selected_id.is_empty():
 		var compiler := Compiler.new()
 		compiler.compile(document, schema.fields if schema != null else {}, _editor_actions())
@@ -2393,13 +2480,20 @@ func _select(id: String, open_drawer: bool = true) -> void:
 	_type.select(type_index)
 	_value.text = Values.value_text(config.get("value", 0))
 	var is_blackboard := node_type in ["read", "write"]
-	_key.editable = node_type in ["entry", "variable", "set_variable", "argument", "call", "emit"]
+	var is_declaration := node_type in ["entry", "emit", "variable", "set_variable"]
+	_key.editable = node_type in ["argument", "call"]
 	_key.visible = _key.editable
 	_blackboard_key_select.visible = is_blackboard
 	if is_blackboard:
 		_populate_blackboard_field_options(node_type, String(config.get("key", "")))
 	else:
 		_blackboard_key_warning.hide()
+	_declaration_select.visible = is_declaration
+	if is_declaration:
+		var field := "event" if node_type in ["entry", "emit"] else "key"
+		_populate_declaration_options(node_type, str(config.get(field, "")))
+	else:
+		_declaration_warning.hide()
 	_value.editable = node_type == "constant"
 	_type.disabled = node_type != "constant" and not _has_value_type(node_type)
 	var allowed := _allowed_types(node_type, config)
@@ -2409,13 +2503,11 @@ func _select(id: String, open_drawer: bool = true) -> void:
 	_syncing_form = false
 
 	_set_form_error("")
-	var kind_index := KINDS.find(node_type)
-	var kind_label: String = NAMES[kind_index] if kind_index >= 0 else "未知节点"
 	if is_instance_valid(_node_id_label):
 		_node_id_label.text = "ID: %s" % id
 
 	if is_instance_valid(_key_section):
-		_key_section.visible = _key.editable or is_blackboard
+		_key_section.visible = _key.editable or is_blackboard or is_declaration
 		var show_preset := (node_type == "call")
 		var preset_wrap := _action_preset_row.get_parent() as Control if is_instance_valid(_action_preset_row) else null
 		if is_instance_valid(preset_wrap):
@@ -2437,22 +2529,21 @@ func _select(id: String, open_drawer: bool = true) -> void:
 		match node_type:
 			"entry":
 				_key_label.text = "触发事件"
-				_key.placeholder_text = "enter / exit / physics / frame"
 			"emit":
 				_key_label.text = "事件名"
-				_key.placeholder_text = "自定义事件名"
 			"read", "write":
 				_key_label.text = "黑板字段名"
 			"variable", "set_variable":
 				_key_label.text = "私有变量名"
-				_key.placeholder_text = "图变量名"
 			"argument":
 				_key_label.text = "事件参数名"
 				_key.placeholder_text = "参数名"
 			"call":
 				_key_label.text = "业务能力标识"
 				_key.placeholder_text = "能力 ID"
-		_key.tooltip_text = _format_key_hint(node_type, config)
+		_key.tooltip_text = _format_key_hint(node_type)
+		_key_hint.visible = node_type == "argument"
+		_key_hint.text = _key.tooltip_text if _key_hint.visible else ""
 
 	if is_instance_valid(_type_section):
 		_type_section.visible = not _type.disabled
@@ -2548,9 +2639,8 @@ func _select(id: String, open_drawer: bool = true) -> void:
 	_update_drawer_validation_footer()
 
 	if open_drawer and is_instance_valid(config_drawer):
-		var summary := _node_summary(node)
 		var cat_label := String(CATEGORY_LABELS.get(_node_category(node_type), "节点"))
-		var node_caption := "%s · %s" % [kind_label, summary] if not summary.is_empty() else kind_label
+		var node_caption := _node_title(node)
 		config_drawer.open_content("节点配置", "%s · %s" % [node_caption, cat_label], _node_form, _node_accent(node_type), false)
 
 func _commit(nodes: Array, title: String) -> void:
@@ -2562,12 +2652,15 @@ func _move(id: String, position: Vector2) -> void:
 		if String(node.id) == id: node.position = position
 	_commit(nodes, "移动蓝图节点")
 
-func add_node() -> void:
+func add_node(preset: Dictionary = {}) -> void:
 	if document == null: return
 	var kind: String = KINDS[_palette.selected]
 	var config := {}
 	match kind:
-		"entry", "emit": config.event = "enter" if kind == "entry" else "event"
+		"entry": config.event = "enter"
+		"emit", "variable", "set_variable":
+			var declarations := _declaration_choices(kind).keys()
+			config["event" if kind == "emit" else "key"] = declarations[0] if not declarations.is_empty() else ""
 		"listen_input": config = {"action": String(InputMapping.default_action_id()), "mode": "pressed", "hold_seconds": DEFAULT_HOLD_SECONDS}
 		"listen_tag":
 			var default_tag_id := ""
@@ -2581,7 +2674,6 @@ func add_node() -> void:
 		"read", "write":
 			var keys := _blackboard_field_keys(kind)
 			config.key = keys[0] if not keys.is_empty() else ""
-		"variable", "set_variable": config.key = "field"
 		"argument": config = {"key": "delta", "value_type": TYPE_FLOAT}
 		"math_unary": config = {"op": "abs", "value_type": TYPE_INT}
 		"math_minmax": config = {"op": "min", "value_type": TYPE_INT}
@@ -2594,6 +2686,7 @@ func add_node() -> void:
 		"call": config.action = "notify"
 		_:
 			if _has_value_type(kind): config.value_type = TYPE_INT
+	config.merge(preset, true)
 	var offset := maxi(0, document.nodes.size() - 2)
 	var position := _spawn_position if _spawn_position.is_finite() else canvas.scroll_offset + Vector2(360 + (offset % 3) * 280, 100 + (offset / 3) * 190)
 	_spawn_position = Vector2.INF
@@ -2623,18 +2716,22 @@ func _apply_config() -> void:
 					_set_form_error("常量值与类型不匹配")
 					return
 				config.value = value.value
-			"entry", "emit": config.event = _key.text.strip_edges()
-			"read", "write":
-				if _blackboard_key_select.selected < 0: return
-				config.key = String(_blackboard_key_select.get_selected_metadata())
-				if node.type == "write" and config.key != original_config.get("key", "") and schema != null:
-					var field: Variant = schema.fields.get(config.key)
+			"entry", "emit":
+				if _declaration_select.selected < 0 or _declaration_select.is_item_disabled(_declaration_select.selected): return
+				config.event = String(_declaration_select.get_selected_metadata())
+			"read", "write", "variable", "set_variable":
+				var is_private: bool = node.type in ["variable", "set_variable"]
+				var option := _declaration_select if is_private else _blackboard_key_select
+				if option.disabled or option.selected < 0 or option.is_item_disabled(option.selected): return
+				config.key = String(option.get_selected_metadata())
+				if node.type in ["write", "set_variable"] and config.key != original_config.get("key", ""):
+					var field: Variant = document.variables.get(config.key) if is_private else schema.fields.get(config.key)
 					var inputs: Variant = config.get("input_values")
-					if (inputs is Dictionary and inputs.has("value") and _is_blackboard_field_available(field, "write")
+					if (inputs is Dictionary and inputs.has("value") and _is_field_available(field, node.type)
 							and not Types.matches(inputs.value, field.type)):
 						inputs.erase("value")
 						if inputs.is_empty(): config.erase("input_values")
-			"variable", "set_variable", "argument": config.key = _key.text.strip_edges()
+			"argument": config.key = _key.text.strip_edges()
 			"call": config.action = _key.text.strip_edges()
 			"listen_input":
 				if is_instance_valid(_input_hold_spin):
@@ -2809,16 +2906,27 @@ func validate_graph() -> PackedStringArray:
 		_update_drawer_validation_footer()
 	return compiler.errors
 
-func _create_menu_node(id: int) -> void:
+func _open_graph_settings() -> void:
+	clear_node_selection()
+	inspect_requested.emit(document)
+
+func _create_menu_node(id: int, preset: Dictionary = {}) -> void:
 	if id < 0 or id >= KINDS.size(): return
 	_palette.select(id)
-	_spawn_position = _canvas_to_graph(_menu_position)
-	add_node()
+	_spawn_position = _menu_graph_position
+	add_node(preset)
+
+func _close_picker_if_view_changed(offset: Vector2) -> void:
+	if is_instance_valid(_node_picker) and _node_picker.visible and (
+			not offset.is_equal_approx(_picker_scroll) or not is_equal_approx(canvas.zoom, _picker_zoom)):
+		_node_picker.close_picker()
 
 func _popup_nodes(position: Vector2) -> void:
-	_menu_position = position
+	_hide_popups()
+	_cancel_blackboard_drop()
+	# A resize can change the scroll offset between the click and confirmation.
+	_menu_graph_position = _canvas_to_graph(position)
 	_menu_target_id = ""
-	_node_menu.clear(false)
 	var over_node := false
 	var prev_suppress := _suppress_selection_events
 	_suppress_selection_events = true
@@ -2829,15 +2937,11 @@ func _popup_nodes(position: Vector2) -> void:
 				_menu_target_id = String(_ports[child.name].id)
 			over_node = true
 	_suppress_selection_events = prev_suppress
-	if over_node:
-		_node_menu.add_item("配置节点", 102)
-		_node_menu.add_item("删除所选节点", 100)
-	else:
-		for category in _creation_menus:
-			var submenu: PopupMenu = _creation_menus[category]
-			_node_menu.add_submenu_item(category, submenu.name)
-	_node_menu.add_separator()
-	_node_menu.add_item("图变量与事件配置", 101)
+	if not over_node:
+		_picker_scroll = canvas.scroll_offset
+		_picker_zoom = canvas.zoom
+		_node_picker.open_at(canvas, position)
+		return
 	_node_menu.position = Vector2i(canvas.get_screen_transform() * position)
 	_node_menu.popup()
 
@@ -2866,6 +2970,7 @@ func _drop_blackboard_field(position: Vector2, data: Variant) -> void:
 	_field_drop_position = _canvas_to_graph(position)
 	_field_drop_menu.set_item_disabled(FieldAction.WRITE, not writable)
 	_field_drop_menu.set_item_tooltip(FieldAction.WRITE, "变量已锁定，蓝图只能读取" if not writable else "")
+	_node_picker.close_picker()
 	_node_menu.hide()
 	_field_drop_menu.position = Vector2i(canvas.get_screen_transform() * position)
 	_field_drop_menu.popup()

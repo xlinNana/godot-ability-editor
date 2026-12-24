@@ -1,10 +1,10 @@
 @tool
 extends RefCounted
-## ProjectX "Neutral Charcoal Refined + Godot-Native Blue" workspace theme (PALETTE_REVISION = 6).
+## ProjectX "Neutral Charcoal Refined + Godot-Native Blue" workspace theme (PALETTE_REVISION = 7).
 ## Matte neutral charcoal elevation hierarchy with crisp hairline borders and Godot-native blue
 ## interactive accents, usable in both the Godot editor and headless/standalone previews.
 
-const PALETTE_REVISION := 6
+const PALETTE_REVISION := 7
 
 # Elevation surfaces (deepest -> highest)
 const BG_DEEP := Color("141517")
@@ -74,6 +74,8 @@ const BP_EVENT := Color("d96b75")
 const BP_EVENT_HDR := Color("3a2227")
 const BP_CONTROL := Color("5ea8e5")
 const BP_CONTROL_HDR := Color("1e3245")
+const BP_VARIABLE := Color("9b8afb")
+const BP_VARIABLE_HDR := Color("221f35")
 const BP_DATA := Color("38b89e")
 const BP_DATA_HDR := Color("1a332f")
 const BP_BUSINESS := Color("d99e38")
@@ -155,6 +157,7 @@ static func bp_color(category: String) -> Color:
 	match category:
 		"event": return BP_EVENT
 		"control": return BP_CONTROL
+		"variable": return BP_VARIABLE
 		"data": return BP_DATA
 		"business": return BP_BUSINESS
 	return BP_DATA
@@ -168,6 +171,7 @@ static func header_tint_for_category(category: String) -> Color:
 		"conduit", "fsm_conduit": return FSM_CONDUIT_HDR
 		"event", "bp_event": return BP_EVENT_HDR
 		"control", "bp_control": return BP_CONTROL_HDR
+		"variable", "bp_variable": return BP_VARIABLE_HDR
 		"data", "bp_data": return BP_DATA_HDR
 		"business", "bp_business": return BP_BUSINESS_HDR
 	return HEADER_FILL
